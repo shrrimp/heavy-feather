@@ -1,7 +1,9 @@
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "contact/ContactParams.hpp"
+#include "math/Dense.hpp"
 #include "world/WorldImpl.hpp"
 
 // A rigid island's contacts, lean. A row is built once a step: its basis, its lever arms and its effective masses
@@ -14,6 +16,16 @@ namespace hf {
         constexpr int kProximalOuter = 4;
         constexpr int kRestitutionIterations = 4;
         constexpr int kRelaxIterations = 2; // a machine island's: what an impact's rows get
+        // A sweep passes a heavy body's weight down through a light one only a little per sub-step. Past this ratio
+        // the heavy body tips before it is held, so those islands are solved exactly instead.
+        constexpr double kExactMassRatio = 8.0;
+        constexpr double kExactUpright = 0.7071; // within 45° of gravity: the light body holds the heavy one up
+        // Lighter than this is debris, like a 0.3 kg breaking chip: piles of it would make the dense solve too dear.
+        constexpr double kExactMinMass = 2.0; // kg
+        // The dense solve costs the cube of its rows; bigger islands keep the sweep.
+        constexpr int kExactMaxRows = 128;
+        // Keeps a row that other rows already fully constrain from making the matrix singular.
+        constexpr double kExactFloor = 1e-9;
 
         struct Velocity {
             double n = 0.0, t1 = 0.0, t2 = 0.0;
@@ -116,6 +128,67 @@ namespace hf {
                 }
         }
 
+        ExactRow pointRow(const std::vector<SolverBody> &B, const RigidRow &r, const Vec3 &d) {
+            const SolverBody &a = B[std::size_t(r.a)], &b = B[std::size_t(r.b)];
+            ExactRow e;
+            e.a = r.a;
+            e.b = r.b;
+            e.lin = d;
+            e.angA = cross(r.r1, d);
+            e.angB = cross(r.r2, d);
+            e.dvA = -a.invMass * d;
+            e.dwA = -(a.invI * e.angA);
+            e.dvB = b.invMass * d;
+            e.dwB = b.invI * e.angB;
+            return e;
+        }
+
+        ExactRow turnRow(const std::vector<SolverBody> &B, const RigidRow &r, const Vec3 &d) {
+            const SolverBody &a = B[std::size_t(r.a)], &b = B[std::size_t(r.b)];
+            ExactRow e;
+            e.a = r.a;
+            e.b = r.b;
+            e.angA = d;
+            e.angB = d;
+            e.dwA = -(a.invI * d);
+            e.dwB = b.invI * d;
+            return e;
+        }
+
+        double exactVelocity(const std::vector<SolverBody> &B, const ExactRow &e, bool pseudo) {
+            const SolverBody &a = B[std::size_t(e.a)], &b = B[std::size_t(e.b)];
+            if (pseudo) return dot(e.lin, b.pv - a.pv) + dot(e.angB, b.pw) - dot(e.angA, a.pw);
+            return dot(e.lin, b.v - a.v) + dot(e.angB, b.w) - dot(e.angA, a.w);
+        }
+
+        void exactPush(std::vector<SolverBody> &B, const ExactRow &e, double l, bool pseudo) {
+            SolverBody &a = B[std::size_t(e.a)], &b = B[std::size_t(e.b)];
+            if (a.moves) {
+                Vec3 &v = pseudo ? a.pv : a.v, &w = pseudo ? a.pw : a.w;
+                v += l * e.dvA;
+                w += l * e.dwA;
+            }
+            if (b.moves) {
+                Vec3 &v = pseudo ? b.pv : b.v, &w = pseudo ? b.pw : b.w;
+                v += l * e.dvB;
+                w += l * e.dwB;
+            }
+        }
+
+        // J_i M⁻¹ J_jᵀ
+        double coupling(const std::vector<SolverBody> &B, const ExactRow &i, const ExactRow &j) {
+            double s = 0.0;
+            if (B[std::size_t(i.a)].moves) {
+                if (i.a == j.a) s -= dot(i.lin, j.dvA) + dot(i.angA, j.dwA);
+                if (i.a == j.b) s -= dot(i.lin, j.dvB) + dot(i.angA, j.dwB);
+            }
+            if (B[std::size_t(i.b)].moves) {
+                if (i.b == j.a) s += dot(i.lin, j.dvA) + dot(i.angB, j.dwA);
+                if (i.b == j.b) s += dot(i.lin, j.dvB) + dot(i.angB, j.dwB);
+            }
+            return s;
+        }
+
     } // namespace
 
     void World::Impl::beginRigidRows() {
@@ -180,6 +253,22 @@ namespace hf {
             ++rigidStart[std::size_t(c.island) + 1];
         }
         for (std::size_t i = 1; i < rigidStart.size(); ++i) rigidStart[i] += rigidStart[i - 1];
+
+        heavyIsland.assign(std::size_t(islands), 0);
+        exactIsland.assign(std::size_t(islands), 0);
+        const double g = length(settings.gravity);
+        if (!(g > 0.0)) return;
+        const Vec3 up = -settings.gravity / g;
+        for (const RigidRow &r : rigidRows) {
+            const SolverBody &a = solverBodies[std::size_t(r.a)], &b = solverBodies[std::size_t(r.b)];
+            if (!a.moves || !b.moves) continue;
+            const double rise = dot(r.n, up);
+            if (std::fabs(rise) < kExactUpright) continue;
+            const SolverBody &upper = rise > 0.0 ? b : a, &lower = rise > 0.0 ? a : b;
+            if (lower.invMass > 1.0 / kExactMinMass) continue;
+            if (lower.invMass > kExactMassRatio * upper.invMass)
+                heavyIsland[std::size_t(groups[std::size_t(a.group)].island)] = 1;
+        }
     }
 
     void World::Impl::prepareRigidRows() {
@@ -197,6 +286,7 @@ namespace hf {
         for (std::size_t island = 0; island < L; ++island) {
             impactStart[island] = int(impactRows.size());
             if (machineIsland[island]) continue;
+            int rows = 0;
             for (int k = rigidStart[island]; k < rigidStart[island + 1]; ++k) {
                 RigidRow &r = rigidRows[std::size_t(k)];
                 ContactData &c = contacts[std::size_t(r.contact)];
@@ -209,6 +299,7 @@ namespace hf {
                 r.active = !(kind.gap && r.lnMax <= 0.0 && approach * h * kGapReach < -kind.excess);
                 if (!r.active) continue;
                 ++rowsOfKind[0];
+                rows += r.turn >= 0 ? 6 : 3;
                 if (approach > kRestitutionMinSpeed) c.impact = 2;
                 if (c.impact > 0) impactRows.push_back(k);
                 const RowTargets targets = rowTargets(kind, c.in, c.depth, h, r.kn, soft);
@@ -225,12 +316,17 @@ namespace hf {
                     turn(solverBodies, r, t.lr1 * r.t1 + t.lr2 * r.t2 + t.ls * r.n);
                 }
             }
+            exactIsland[island] = heavyIsland[island] && rows <= kExactMaxRows;
         }
         impactStart[L] = int(impactRows.size());
     }
 
     void World::Impl::solveRigidIsland(int island) {
         const std::size_t i = std::size_t(island);
+        if (exactIsland[i]) {
+            exactVelocities(island, false);
+            return;
+        }
         const int begin = rigidStart[i], count = rigidStart[i + 1] - begin;
         solve(
             *this, [&](int k) -> RigidRow & { return rigidRows[std::size_t(begin + k)]; }, count,
@@ -251,6 +347,10 @@ namespace hf {
             const ContactData &c = contacts[std::size_t(r.contact)];
             r.vtarget = std::min(0.0, contactDepth(c) - sinkReach(c.in)) / h;
         }
+        if (exactIsland[i]) {
+            if (settings.rigidRelaxIterations > 0) exactVelocities(island, true);
+            return;
+        }
         relaxRows(
             *this, [&](int k) -> RigidRow & { return rigidRows[std::size_t(begin + k)]; }, count,
             std::max(0, settings.rigidRelaxIterations));
@@ -264,6 +364,10 @@ namespace hf {
     void World::Impl::rigidPositions(int island) {
         const std::size_t i = std::size_t(island);
         const int iterations = std::max(0, settings.rigidPositionIterations);
+        if (exactIsland[i]) {
+            if (iterations > 0) exactPositions(island);
+            return;
+        }
         for (int it = 0; it < iterations; ++it)
             for (int k = rigidStart[i]; k < rigidStart[i + 1]; ++k) {
                 RigidRow &r = rigidRows[std::size_t(k)];
@@ -282,6 +386,176 @@ namespace hf {
                     b.pw += b.invI * cross(r.r2, P);
                 }
             }
+    }
+
+    // Same rows as the sweep, solved in one go so a heavy body's weight reaches the ground this sub-step instead of
+    // over many.
+    void World::Impl::exactVelocities(int island, bool relax) {
+        const std::size_t i = std::size_t(island);
+        exactRows.clear();
+        exactX.clear();
+        bool impact = false;
+        for (int k = rigidStart[i]; k < rigidStart[i + 1]; ++k) {
+            const RigidRow &r = rigidRows[std::size_t(k)];
+            if (!r.active) continue;
+            impact = impact || contacts[std::size_t(r.contact)].impact > 0;
+            const int normal = int(exactRows.size());
+            ExactRow n = pointRow(solverBodies, r, r.n);
+            n.target = r.vtarget;
+            n.anchor = r.spring ? 0.0 : r.ln;
+            n.proximal = !r.spring;
+            n.hi = std::numeric_limits<double>::infinity();
+            if (!relax) {
+                n.relEps = r.impulseCoeff / r.massCoeff;
+            } else if (r.spring) {
+                n.lo = r.ln;
+                n.hi = r.ln;
+            } else {
+                n.relEps = kContactYield;
+            }
+            exactRows.push_back(n);
+            exactX.push_back(r.ln);
+
+            const SolverBody &a = solverBodies[std::size_t(r.a)], &b = solverBodies[std::size_t(r.b)];
+            const Vec3 v = (b.v + cross(b.w, r.r2)) - (a.v + cross(a.w, r.r1));
+            const FrictionAxes axes = frictionAxes(r.n, r.t1, v);
+            const auto following = [&](ExactRow e, double ratio, double l, bool paired) {
+                e.relEps = kContactYield;
+                e.anchor = l;
+                e.follow = {normal, ratio};
+                e.pairedWithNext = paired;
+                exactRows.push_back(e);
+                exactX.push_back(l);
+            };
+            const Vec3 F = r.lt1 * r.t1 + r.lt2 * r.t2;
+            following(pointRow(solverBodies, r, axes.t1), r.friction, dot(F, axes.t1), !axes.sliding);
+            following(pointRow(solverBodies, r, axes.t2), axes.sliding ? 0.0 : r.friction, dot(F, axes.t2), false);
+            if (r.turn >= 0) {
+                const RigidTurn &t = rigidTurns[std::size_t(r.turn)];
+                const Vec3 R = t.lr1 * r.t1 + t.lr2 * r.t2;
+                following(turnRow(solverBodies, r, axes.t1), t.rolling, dot(R, axes.t1), true);
+                following(turnRow(solverBodies, r, axes.t2), t.rolling, dot(R, axes.t2), false);
+                following(turnRow(solverBodies, r, r.n), t.spinning, t.ls, false);
+            }
+        }
+        // Re-anchoring each pass stiffens the soft rows, as the sweep's outer passes do; an impact gets more of them.
+        int outer = 1;
+        if (!relax) {
+            int iterations = settings.rigidIterations;
+            if (impact) iterations = std::max(iterations, settings.contactIterations);
+            outer = std::min(kProximalOuter, std::max(1, iterations));
+        }
+        solveExact(false);
+        for (int o = 1; o < outer; ++o) {
+            for (std::size_t k = 0; k < exactRows.size(); ++k)
+                if (exactRows[k].proximal) exactRows[k].anchor = exactX[k];
+            solveExact(false);
+        }
+
+        std::size_t e = 0;
+        for (int k = rigidStart[i]; k < rigidStart[i + 1]; ++k) {
+            RigidRow &r = rigidRows[std::size_t(k)];
+            if (!r.active) continue;
+            const Vec3 &t1 = exactRows[e + 1].lin, &t2 = exactRows[e + 2].lin;
+            r.ln = exactX[e];
+            r.lnMax = std::max(r.lnMax, r.ln);
+            const Vec3 F = exactX[e + 1] * t1 + exactX[e + 2] * t2;
+            r.lt1 = dot(F, r.t1);
+            r.lt2 = dot(F, r.t2);
+            e += 3;
+            if (r.turn < 0) continue;
+            RigidTurn &t = rigidTurns[std::size_t(r.turn)];
+            const Vec3 R = exactX[e] * t1 + exactX[e + 1] * t2;
+            t.lr1 = dot(R, r.t1);
+            t.lr2 = dot(R, r.t2);
+            t.ls = exactX[e + 2];
+            e += 3;
+        }
+    }
+
+    // Position rows get the contact's softness: fully rigid, redundant contacts keep the pivoting from settling.
+    void World::Impl::exactPositions(int island) {
+        const std::size_t i = std::size_t(island);
+        const SoftParams soft = SoftParams::fromHertz(kContactHertz, kContactDamping, h);
+        exactRows.clear();
+        exactX.clear();
+        for (int k = rigidStart[i]; k < rigidStart[i + 1]; ++k) {
+            const RigidRow &r = rigidRows[std::size_t(k)];
+            if (!r.active || r.posBias == 0.0) continue;
+            ExactRow n = pointRow(solverBodies, r, r.n);
+            n.target = r.posBias;
+            n.relEps = soft.impulseCoeff / soft.massCoeff;
+            n.hi = std::numeric_limits<double>::infinity();
+            exactRows.push_back(n);
+            exactX.push_back(0.0);
+        }
+        solveExact(true);
+
+        std::size_t e = 0;
+        for (int k = rigidStart[i]; k < rigidStart[i + 1]; ++k) {
+            RigidRow &r = rigidRows[std::size_t(k)];
+            if (r.active && r.posBias != 0.0) r.pseudo = exactX[e++];
+        }
+    }
+
+    // The same regularised system a machine solves for its rows: w = (A + Γ) x + (J v - A x0 - target - Γ anchor).
+    void World::Impl::solveExact(bool pseudo) {
+        const std::size_t m = exactRows.size();
+        if (m == 0) return;
+        exactA.resize(m * m);
+        exactB.resize(m);
+        exactLo.resize(m);
+        exactHi.resize(m);
+        exactState.resize(m);
+        exactFollow.resize(m);
+        exactX0 = exactX;
+        for (std::size_t i = 0; i < m; ++i)
+            for (std::size_t j = i; j < m; ++j) {
+                const double s = coupling(solverBodies, exactRows[i], exactRows[j]);
+                exactA[i * m + j] = s;
+                exactA[j * m + i] = s;
+            }
+        double maxDiag = 0.0;
+        for (std::size_t i = 0; i < m; ++i) maxDiag = std::max(maxDiag, exactA[i * m + i]);
+        const double floor = std::max(kExactFloor * maxDiag, 1e-300);
+        for (std::size_t i = 0; i < m; ++i) {
+            const ExactRow &e = exactRows[i];
+            const double Ax = dot(exactA.data() + i * m, exactX0.data(), m);
+            const double compliance = std::max(e.relEps * exactA[i * m + i], floor);
+            exactA[i * m + i] += compliance;
+            exactB[i] = exactVelocity(solverBodies, e, pseudo) - Ax - e.target - compliance * e.anchor;
+            exactLo[i] = e.lo;
+            exactHi[i] = e.hi;
+            exactFollow[i] = e.follow;
+        }
+        // Warm start: each row starts in the state its last impulse puts it in.
+        for (std::size_t i = 0; i < m; ++i) {
+            const Follow &f = exactFollow[i];
+            double lo = exactLo[i], hi = exactHi[i];
+            if (f.row >= 0) {
+                hi = f.ratio * std::max(0.0, exactX[std::size_t(f.row)]);
+                lo = -hi;
+            }
+            if (exactX[i] <= lo) exactState[i] = RowState::AtLo;
+            else if (exactX[i] >= hi) exactState[i] = RowState::AtHi;
+            else exactState[i] = RowState::Free;
+        }
+        solveBoxLcp(exactA, exactB, exactLo, exactHi, int(m), exactX, exactState, exactLcp, exactFollow);
+
+        for (std::size_t i = 0; i < m; ++i)
+            if (!std::isfinite(exactX[i])) exactX[i] = exactX0[i];
+        // The LCP bounds each friction row separately; the pair must stay inside the circle.
+        for (std::size_t i = 0; i + 1 < m; ++i) {
+            const ExactRow &e = exactRows[i];
+            if (!e.pairedWithNext) continue;
+            const double cap = e.follow.ratio * std::max(0.0, exactX[std::size_t(e.follow.row)]);
+            const double len = std::hypot(exactX[i], exactX[i + 1]);
+            if (len > cap) {
+                exactX[i] *= cap / len;
+                exactX[i + 1] *= cap / len;
+            }
+        }
+        for (std::size_t i = 0; i < m; ++i) exactPush(solverBodies, exactRows[i], exactX[i] - exactX0[i], pseudo);
     }
 
     void World::Impl::rigidVelocitiesOut() {

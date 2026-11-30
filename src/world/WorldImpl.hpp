@@ -229,6 +229,18 @@ namespace hf {
         double rolling = 0.0, spinning = 0.0;
     };
 
+    // RigidRows.cpp: one contact row of an island solved exactly in place of the sweep.
+    struct ExactRow {
+        int a = 0, b = 0; // solver bodies
+        Vec3 lin{}, angA{}, angB{};      // J is (-lin, -angA) on a and (lin, angB) on b
+        Vec3 dvA{}, dwA{}, dvB{}, dwB{}; // what a unit impulse does to each end
+        double target = 0.0, relEps = 0.0, anchor = 0.0;
+        double lo = 0.0, hi = 0.0;
+        Follow follow;
+        bool pairedWithNext = false; // with the next row, a friction or rolling pair kept in its circle
+        bool proximal = true;        // false for a spring, whose anchor stays at zero
+    };
+
     // A grab on a free body this sub-step: soft rows along the world's axes, then about them, swept with the contacts,
     // each set held within its cap together.
     struct GrabPrep {
@@ -394,6 +406,13 @@ namespace hf {
         std::vector<RigidRow> rigidRows; // island by island (rigidStart)
         std::vector<RigidTurn> rigidTurns;
         std::vector<int> rigidStart, slotOfGroup;
+        // Per island: a heavy body rests on a light one this step, and its contacts are solved exactly this sub-step.
+        std::vector<std::uint8_t> heavyIsland, exactIsland;
+        std::vector<ExactRow> exactRows;
+        std::vector<double> exactA, exactB, exactLo, exactHi, exactX, exactX0;
+        std::vector<RowState> exactState;
+        std::vector<Follow> exactFollow;
+        BoxLcpScratch exactLcp;
         int rowsOfKind[2] = {0, 0}; // rigid, machine
         std::vector<std::uint8_t> seeded, reached, unitStepped, unitStill, unitAsleep, unitVetoed;
 
@@ -501,6 +520,9 @@ namespace hf {
         void solveRigidIsland(int island); // its velocity sweeps
         void rigidPositions(int island);
         void relaxRigidIsland(int island);
+        void exactVelocities(int island, bool relax);
+        void exactPositions(int island);
+        void solveExact(bool pseudo);
         void rigidVelocitiesOut(); // the sweeps' answers, back into the groups
         void rigidPositionsOut();
         void rigidRestitution();

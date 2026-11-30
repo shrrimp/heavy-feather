@@ -45,8 +45,6 @@ namespace hf {
     // A push-only normal, soft like a swept contact's but anchored at its last answer, so it holds rigidly once its
     // load settles; then friction rows bounded by mu times whatever the normal's answer turns out to be.
     void World::Impl::contactRows(MachineData &md) {
-        constexpr double kFrictionYield = 1e-2; // rigid, a contact's redundant friction rows set the pivoting cycling
-        constexpr double kSlideSpeed = 1e-2;    // m/s
         Machine &m = md.m;
         const SoftParams soft = SoftParams::fromHertz(kContactHertz, kContactDamping, h);
         const double softness = soft.impulseCoeff / soft.massCoeff; // compliance over the row's own mobility
@@ -62,15 +60,14 @@ namespace hf {
             const bool gap = c.depth < 0.0;
             if (gap && c.lnMax <= 0.0 && -dot(v, c.n) * h * kGapReach < -c.depth) continue;
 
-            // A box of two friction rows reaches √2 mu off its axes. Sliding, it's one row against the slip; holding,
-            // a pair the sweeps keep in its circle.
+            // A holding pair can reach the corner of its box; the machine's sweeps pull it back into the circle.
             Vec3 T1, T2;
             contactBasis(c.n, T1, T2);
             const Vec3 F = c.lt1 * T1 + c.lt2 * T2, R = c.lr1 * T1 + c.lr2 * T2;
-            const Vec3 slide = v - dot(v, c.n) * c.n;
-            const bool sliding = length(slide) > kSlideSpeed;
-            c.t1 = sliding ? normalize(slide) : T1;
-            c.t2 = cross(c.n, c.t1);
+            const FrictionAxes axes = frictionAxes(c.n, T1, v);
+            const bool sliding = axes.sliding;
+            c.t1 = axes.t1;
+            c.t2 = axes.t2;
 
             const auto add = [&](MachineRow row, std::uint64_t slot, bool turn, const Vec3 &d) {
                 md.velTags.push_back(tagOf(c.in, slot));
@@ -83,7 +80,7 @@ namespace hf {
                 row.follows = c.row;
                 row.ratio = ratio;
                 row.pairedWithNext = paired;
-                row.relEps = kFrictionYield;
+                row.relEps = kContactYield;
                 row.anchor = gap ? 0.0 : anchor;
                 return row;
             };

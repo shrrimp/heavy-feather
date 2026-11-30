@@ -77,4 +77,22 @@ namespace hf {
         t2 = {b, s + n.y * n.y * a, -n.y};
     }
 
+    // A little give on contact rows solved exactly: fully rigid, redundant contacts keep the pivoting from settling.
+    constexpr double kContactYield = 1e-2;
+    constexpr double kSlideSpeed = 1e-2; // m/s
+
+    struct FrictionAxes {
+        Vec3 t1, t2;
+        bool sliding;
+    };
+
+    // Two friction rows bounded separately reach √2 mu on the diagonal, so a sliding contact gets one row against the
+    // slip and no second row.
+    inline FrictionAxes frictionAxes(const Vec3 &n, const Vec3 &T1, const Vec3 &v) {
+        const Vec3 slide = v - dot(v, n) * n;
+        const bool sliding = length(slide) > kSlideSpeed;
+        const Vec3 t1 = sliding ? normalize(slide) : T1;
+        return {t1, cross(n, t1), sliding};
+    }
+
 } // namespace hf

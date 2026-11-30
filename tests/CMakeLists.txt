@@ -34,6 +34,7 @@ set(HF_TEST_SOURCES
   HostMoveTests.cpp
   IslandTests.cpp
   MachineTests.cpp
+  MassRatioTests.cpp
   MechanismTests.cpp
   MemoryTests.cpp
   RestingTests.cpp
