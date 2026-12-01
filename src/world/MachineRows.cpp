@@ -712,6 +712,8 @@ namespace hf {
 
     void World::Impl::afterContacts(MachineData &md) {
         recordDrives(*this, md);
+        for (std::size_t ri = 0; ri < md.joints.size(); ++ri)
+            if (md.driveRow[ri] >= 0) joints[md.joints[ri].joint].impulse += joints[md.joints[ri].joint].lambda;
         recordStops(*this, md);
         recordRopes(md);
         recordBelts(md);

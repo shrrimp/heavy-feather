@@ -60,6 +60,7 @@ namespace hf {
         // moves from targetFrom to targetTo over a step, targetEff along the way.
         double targetFrom = 0.0, targetTo = 0.0, targetRate = 0.0, targetEff = 0.0;
         double lambda = 0.0; // the drive row's last impulse
+        double impulse = 0.0; // and its impulses over the step's sub-steps, summed
         // Where the drive was as this step and the last began, measured from the poses.
         double position = 0.0, positionPrev = 0.0;
         double holdPos = 0.0, driveSat = 0.0;

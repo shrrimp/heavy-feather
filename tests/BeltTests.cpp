@@ -111,6 +111,17 @@ TEST_CASE("a chain carries the torque back: a braked large sprocket loads the sm
                   "12/30 of it at the small sprocket's motor");
 }
 
+TEST_CASE("a drive's impulse over a step is what it pushed through all the step's sub-steps") {
+    ChainDrive c(JointType::Motor, JointType::Motor);
+    drive(c.w, c.small.joint, 2.0, 100.0);
+    drive(c.w, c.large.joint, 0.0, 10.0);
+    run(c.w, 2.0);
+    CHECK_MESSAGE(std::fabs(std::fabs(c.w.driveImpulse(c.large.joint)) - 10.0 * kDt) < 1e-6,
+                  "the brake at its cap, a step");
+    CHECK_MESSAGE(std::fabs(std::fabs(c.w.driveImpulse(c.small.joint)) - 4.0 * kDt) < 1e-3 * kDt,
+                  "and the motor loaded by it");
+}
+
 TEST_CASE("a sprocket keeps its step on the chain through thousands of steps of drive and reversal") {
     ChainDrive c(JointType::Motor, JointType::Hinge);
     Turned small, large;

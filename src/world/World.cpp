@@ -571,6 +571,11 @@ namespace hf {
         return j && impl_->h > 0.0 ? j->lambda / impl_->h : 0.0;
     }
 
+    double World::driveImpulse(JointId id) const {
+        const JointSlot *j = impl_->joint(id);
+        return j ? j->impulse : 0.0;
+    }
+
     JointInfo World::jointInfo(JointId id) const {
         const JointSlot *j = impl_->joint(id);
         return j ? j->info : JointInfo{};

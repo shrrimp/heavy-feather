@@ -216,6 +216,7 @@ namespace hf {
             if (stepped(md)) readState(md);
         beginBelts();
         beginFaults();
+        for (JointSlot &j : joints) j.impulse = 0.0;
         beginDrives(dt);
         beginContacts();
         // The two passes' groups: the machine islands', the rigid islands', the kinematic ones in both.

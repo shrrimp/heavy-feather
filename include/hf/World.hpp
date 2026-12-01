@@ -164,6 +164,9 @@ namespace hf {
         // following steps.
         bool setJointPosition(JointId joint, double position);
         double driveForce(JointId joint) const; // over the last sub-step, N or N·m
+        // Over the whole last step, its sub-steps summed: what a load that comes and goes within a step pushed, N·s or
+        // N·m·s.
+        double driveImpulse(JointId joint) const;
         JointInfo jointInfo(JointId joint) const;
 
         // A grab of a body at a point in its own axes, from its origin: the mouse's hand on it. It keeps the
