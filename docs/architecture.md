@@ -52,7 +52,9 @@ mass of everything attached to it.
   at any frequencies over 2 Hz is still a buzz; a swing or a creep slower than that is motion and
   keeps moving. A unit whose groups are all still or settled counts as still, and falls asleep as
   any other, its buzzing groups put at their midpoints. Work keeps it awake as before: a drive at
-  work, a hand, a spool. `World::settling` reads one body's record.
+  work, a hand, a spool. A sleeper stepped beside something awake keeps no velocity, so it never
+  looks fast: one that moves half a millimetre off where it was put, or whose record breaks, wakes.
+  `World::settling` reads one body's record.
 - **Faults**: a row only writes into the moving bodies of its own island, never into the ground
   or a sleeper it touches, so a NaN born in an island stays there. Once the step is done the world
   looks for one: an island that has one, or a body faster than the host allows, is put back as the

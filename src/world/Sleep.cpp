@@ -350,6 +350,7 @@ namespace hf {
         unitSettled.assign(U, settings.settling ? 1 : 0);
         unitBusy.assign(U, 0);
         unitShook.assign(U, 0);
+        unitRestless.assign(U, 0);
         groupSettled.assign(G, 0);
         settles.resize(G);
 
@@ -377,6 +378,7 @@ namespace hf {
                 groupSettled[g] = settleAmplitude(settles[g]) > kSettleStill ? 2 : 1;
             if (!groupSettled[g] && !still) unitSettled[u] = 0;
             if (groupSettled[g] == 2 || !still) unitShook[u] = 1;
+            if (settles[g].broke) unitRestless[u] = 1;
         }
         // A grabbed body is held by the host's hand: never still enough to sleep.
         for (const GrabSlot &s : grabs) {
@@ -418,6 +420,10 @@ namespace hf {
         for (std::size_t u = 0; u < U; ++u) {
             if (!unitStepped[u]) continue;
             if (unitBusy[u]) unitStill[u] = unitSettled[u] = 0;
+            // A sleeper stepped beside something awake keeps no velocity from one step to the next, so it never looks
+            // fast; one that keeps moving all the same, a crane put to sleep at its midpoint while its hook still
+            // swung, rising on its tyres a few millimetres a second, wakes.
+            if (unitAsleep[u] && unitRestless[u]) unitStill[u] = unitSettled[u] = 0;
             if (unitStill[u] || unitSettled[u]) {
                 unitSteps[u] = std::min(unitSteps[u] + 1, 1 << 20);
             } else {
@@ -454,6 +460,7 @@ namespace hf {
             if (unitSettled[std::size_t(unitOf[g])] != 2 || groupSettled[g] != 2) continue;
             gr.c = settleCentre(settles[g]);
             gr.q = settleOrientation(settles[g]);
+            settleHold(settles[g]);
         }
         for (BodySlot &b : bodies) {
             if (!b.alive || unitOf[std::size_t(b.group)] < 0) continue;

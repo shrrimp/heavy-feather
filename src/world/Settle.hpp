@@ -28,6 +28,8 @@ namespace hf {
     struct Settle {
         bool tracking = false;
         bool settled = false;                  // the last sample's answer
+        bool broke = false;                    // the last sample ended a run: too wide, moved, or growing
+        bool held = false;                     // put at its midpoint: moved off it at all, it broke
         bool working = false, waiting = false; // its unit's, the last step: for the readout
         Quat ref{};                            // turns are measured from it
         Vec3 c1{}, c2{};                       // the centre of mass, low-passed once and twice
@@ -48,6 +50,9 @@ namespace hf {
     // One step's pose into the record. True: settled.
     bool settleSample(Settle &s, const Vec3 &c, const Quat &q, double radius, double dt);
     void settleRestart(Settle &s);
+    // Put at its midpoint to sleep: the record goes on from there, so a sleeper stepped beside something awake that
+    // moves off it is seen to.
+    void settleHold(Settle &s);
     Vec3 settleCentre(const Settle &s);
     Quat settleOrientation(const Settle &s);
     double settleAmplitude(const Settle &s); // the fast part's largest, over the blocks judged

@@ -47,7 +47,7 @@ namespace {
     // The test's buzz: the solver's own jitter, played into one body's group at the end of each step it is stepped.
     BodyId gBuzzed;
     Vec3 gBuzzAbout;
-    double gBuzzAmp = 0.0, gBuzzHertz = 0.0, gBuzzTime = 0.0;
+    double gBuzzAmp = 0.0, gBuzzHertz = 0.0, gBuzzTime = 0.0, gDrift = 0.0;
 
     void buzz(World::Impl &I, int, FaultPhase phase) {
         if (phase != FaultPhase::EndOfStep) return;
@@ -56,6 +56,11 @@ namespace {
         Group &g = I.groups[std::size_t(b->group)];
         if (g.frozen) return;
         gBuzzTime += I.stepDt;
+        if (gDrift != 0.0) {
+            g.c.y += gDrift * I.stepDt;
+            g.v = Vec3{};
+            return;
+        }
         const double w = kTau * gBuzzHertz;
         g.c = gBuzzAbout + Vec3{gBuzzAmp * std::sin(w * gBuzzTime), 0.0, 0.0};
         g.v = Vec3{gBuzzAmp * w * std::cos(w * gBuzzTime), 0.0, 0.0};
@@ -67,7 +72,7 @@ namespace {
             gBuzzAbout = about;
             gBuzzAmp = amp;
             gBuzzHertz = hertz;
-            gBuzzTime = 0.0;
+            gBuzzTime = gDrift = 0.0;
             testing::phaseHook = buzz;
         }
         ~Buzz() { testing::phaseHook = nullptr; }
@@ -257,15 +262,16 @@ TEST_CASE("a slow pendulum keeps swinging, a hinged buzz sleeps") {
     CHECK_MESSAGE(high - low > 0.3, "still swinging after 20 s: " << high - low << " m");
 }
 
-TEST_CASE("a body put to sleep settled is counted once, and reads why") {
+TEST_CASE("a body put to sleep settled is counted once, and read the step before") {
     host::Host h(weightless());
     const BodyId b = floating(h);
     Buzz z(b, kAt, 1.5e-3, 5.0);
     int settled = 0;
     Settling r;
     for (int i = 0; i < 300; ++i) {
+        const Settling before = h.world.settling(b);
         h.step(kDt);
-        if (h.world.stats().settled > 0) r = h.world.settling(b);
+        if (h.world.stats().settled > 0) r = before;
         settled += h.world.stats().settled;
     }
     CHECK(h.world.asleep(b));
@@ -275,4 +281,28 @@ TEST_CASE("a body put to sleep settled is counted once, and reads why") {
     CHECK(r.amplitude < 2e-3);
     CHECK(std::fabs(r.hertz - 5.0) < 1.0);
     CHECK(h.world.settling(b).amplitude == 0.0);
+}
+
+TEST_CASE("put to sleep at its midpoint, stepped beside something awake, it wakes once it moves off it") {
+    host::Host h(weightless());
+    const BodyId b = floating(h);
+    Buzz z(b, kAt, 1.5e-3, 5.0);
+    for (int i = 0; i < 300 && !h.world.asleep(b); ++i) h.step(kDt);
+    REQUIRE(h.world.asleep(b));
+    gBuzzAmp = 0.0; // stepped again, the buzz would wake it: here it holds still, about where it was put
+    // Something awake gliding past a centimetre off it: the sleeper is stepped with it every step.
+    const BodyId other = h.addBox(kAt + Vec3{0.51, 0, -0.2}, Quat{}, Vec3{0.25, 0.25, 0.25}, 5.0);
+    h.world.setVelocity(other, Vec3{0, 0, 0.05}, Vec3{});
+    run(h, 0.5);
+    REQUIRE(!h.world.asleep(other));
+    CHECK_MESSAGE(h.world.asleep(b), "still where it was put, it sleeps on");
+    // Then it creeps, never fast enough to look awake.
+    gDrift = 8e-3;
+    int woke = -1;
+    for (int i = 0; i < 60 && woke < 0; ++i) {
+        h.step(kDt);
+        if (!h.world.asleep(b)) woke = i;
+    }
+    CHECK_MESSAGE(woke >= 0, "it wakes");
+    CHECK_MESSAGE(woke < 6, "within half a millimetre: " << woke << " steps");
 }

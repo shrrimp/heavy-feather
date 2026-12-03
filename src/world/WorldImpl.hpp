@@ -418,7 +418,7 @@ namespace hf {
         std::vector<std::uint8_t> seeded, reached, unitStepped, unitStill, unitAsleep, unitVetoed;
         // Per group, kept beside the groups rather than in them, out of the solver's way.
         std::vector<Settle> settles;
-        std::vector<std::uint8_t> groupSettled, unitSettled, unitBusy, unitShook;
+        std::vector<std::uint8_t> groupSettled, unitSettled, unitBusy, unitShook, unitRestless;
         int settledBodies = 0; // put to sleep at their midpoint this step
 
         BodySlot *body(BodyId id);

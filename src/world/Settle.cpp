@@ -28,6 +28,7 @@ namespace hf {
         int judged(const Settle &s) { return std::min(s.blocks, kSettleBlocks) + 1; }
 
         bool sample(Settle &s, const Vec3 &c, const Quat &q, double radius, double dt) {
+            s.broke = false;
             Vec3 r = s.tracking ? rotationVectorOf(q * conjugate(s.ref)) : Vec3{};
             if (!s.tracking || length(r) > kSettleTurn) {
                 begin(s, c, q);
@@ -44,10 +45,20 @@ namespace hf {
             const double amp = std::max(length(fast), length(turn));
             s.offset = amp;
             const double drift = kSettleDrift + kSettleCreep * s.quiet;
-            // Too wide, the midpoint moved, or the low pass still finding its way from where the record began.
-            if (amp > kSettleAmplitude || length(s.c2 - s.anchorC) > drift ||
-                radius * length(s.r2 - s.anchorR) > drift || s.age < kSettleWarm) {
+            if (s.held && (length(c - s.anchorC) > kSettleDrift || radius * length(r - s.anchorR) > kSettleDrift)) {
                 settleRestart(s);
+                s.broke = true;
+                return false;
+            }
+            // The low pass still finding its way from where the record began.
+            if (s.age < kSettleWarm) {
+                settleRestart(s);
+                return false;
+            }
+            if (amp > kSettleAmplitude || length(s.c2 - s.anchorC) > drift ||
+                radius * length(s.r2 - s.anchorR) > drift) {
+                settleRestart(s);
+                s.broke = true;
                 return false;
             }
             const double axes[6] = {fast.x, fast.y, fast.z, turn.x, turn.y, turn.z};
@@ -62,6 +73,7 @@ namespace hf {
             s.peaks[0] = std::max(s.peaks[0], amp);
             if (s.blocks > 0 && s.peaks[0] > kSettleGrowth * s.peaks[1] + kSettleNoise) {
                 settleRestart(s);
+                s.broke = true;
                 return false;
             }
             if (s.block >= kSettleBlock) {
@@ -81,12 +93,20 @@ namespace hf {
     } // namespace
 
     void settleRestart(Settle &s) {
+        s.held = false;
         s.anchorC = s.c2;
         s.anchorR = s.r2;
         s.quiet = s.block = 0.0;
         s.blocks = 0;
         std::fill(std::begin(s.peaks), std::end(s.peaks), 0.0);
         for (auto &block : s.crossings) std::fill(std::begin(block), std::end(block), std::uint16_t(0));
+    }
+
+    void settleHold(Settle &s) {
+        s.c1 = s.c2;
+        s.r1 = s.r2;
+        settleRestart(s);
+        s.held = true;
     }
 
     bool settleSample(Settle &s, const Vec3 &c, const Quat &q, double radius, double dt) {
