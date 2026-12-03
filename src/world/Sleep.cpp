@@ -333,7 +333,10 @@ namespace hf {
 
     // Per unit, a group or a whole machine: still this step counts on, moving wakes it. Still long enough, it falls
     // asleep unless something it touches or is jointed to is still moving; asleep, it keeps no velocity at all.
+    // Settled counts as still: a unit whose every group is still or settled, and that nothing works, falls asleep
+    // the same way, and its settled groups are put at their midpoints as it does.
     void World::Impl::endSleep() {
+        settledBodies = 0;
         if (!settings.sleeping) return;
         const std::size_t G = groups.size(), U = G + machines.size();
         unitOf.assign(G, -1);
@@ -344,23 +347,42 @@ namespace hf {
         unitSteps.assign(U, INT_MAX);
         unitAsleep.assign(U, 1);
         unitVetoed.assign(U, 0);
+        unitSettled.assign(U, settings.settling ? 1 : 0);
+        unitBusy.assign(U, 0);
+        unitShook.assign(U, 0);
+        groupSettled.assign(G, 0);
+        settles.resize(G);
 
+        // Put somewhere by the host, it starts its record again.
+        for (std::uint32_t i : written) {
+            const BodySlot &b = bodies[i];
+            if (b.alive && b.teleported && b.group >= 0) settles[std::size_t(b.group)].tracking = false;
+        }
         for (std::size_t g = 1; g < G; ++g) {
             const Group &gr = groups[g];
-            if (unitOf[g] < 0 || gr.frozen) continue;
+            if (unitOf[g] < 0 || gr.frozen) {
+                settles[g].tracking = false;
+                continue;
+            }
             const std::size_t u = std::size_t(unitOf[g]);
             unitStepped[u] = 1;
             // Put back after a fault, it is at rest, but not still: it stays awake to try again.
             const double spin = length(gr.w) * gr.radius;
-            if (dot(gr.v, gr.v) >= kStillSpeed2 || spin * spin >= kStillSpin2 || gr.correction >= kStillCorrection ||
-                faulted(gr))
-                unitStill[u] = 0;
+            const bool still = dot(gr.v, gr.v) < kStillSpeed2 && spin * spin < kStillSpin2 &&
+                               gr.correction < kStillCorrection && !faulted(gr);
+            if (!still) unitStill[u] = 0;
+            if (!settings.settling) continue;
+            // 2: settled about a midpoint far enough off to be worth putting it at.
+            if (settleSample(settles[g], gr.c, gr.q, gr.radius, stepDt) && !faulted(gr))
+                groupSettled[g] = settleAmplitude(settles[g]) > kSettleStill ? 2 : 1;
+            if (!groupSettled[g] && !still) unitSettled[u] = 0;
+            if (groupSettled[g] == 2 || !still) unitShook[u] = 1;
         }
         // A grabbed body is held by the host's hand: never still enough to sleep.
         for (const GrabSlot &s : grabs) {
             const BodySlot *b = s.alive ? body(s.body) : nullptr;
             if (b && b->group >= 0 && unitOf[std::size_t(b->group)] >= 0)
-                unitStill[std::size_t(unitOf[std::size_t(b->group)])] = 0;
+                unitBusy[std::size_t(unitOf[std::size_t(b->group)])] = 1;
         }
         // A spool at work keeps everything on its rope awake.
         for (const RopeSlot &r : ropes) {
@@ -368,19 +390,24 @@ namespace hf {
             for (const RopePoint &p : r.route) {
                 const BodySlot *b = body(p.body);
                 if (b && b->group >= 0 && unitOf[std::size_t(b->group)] >= 0)
-                    unitStill[std::size_t(unitOf[std::size_t(b->group)])] = 0;
+                    unitBusy[std::size_t(unitOf[std::size_t(b->group)])] = 1;
             }
         }
         for (std::size_t mi = 0; mi < machines.size(); ++mi) {
             const MachineData &md = machines[mi];
-            bool working = md.correction >= kStillCorrection;
+            bool working = false;
             for (const JointRef &r : md.joints) working = working || atWork(joints[r.joint]);
             // A belt running on idle guides moves no body, but it is not still.
             for (const MachineData::BeltLink &bl : md.belts) {
                 const double v = belts[std::size_t(bl.belt)].speed;
                 working = working || v * v >= kStillSpeed2;
             }
-            if (working) unitStill[G + mi] = 0;
+            if (working) unitBusy[G + mi] = 1;
+            if (md.correction < kStillCorrection) continue;
+            // Its links still but corrected all the same: settled only if every one of them is.
+            unitStill[G + mi] = 0;
+            for (int g : md.groupOfLink)
+                if (!groupSettled[std::size_t(g)]) unitSettled[G + mi] = 0;
         }
         for (const BodySlot &b : bodies) {
             if (!b.alive || unitOf[std::size_t(b.group)] < 0) continue;
@@ -390,12 +417,15 @@ namespace hf {
         }
         for (std::size_t u = 0; u < U; ++u) {
             if (!unitStepped[u]) continue;
-            if (unitStill[u]) {
+            if (unitBusy[u]) unitStill[u] = unitSettled[u] = 0;
+            if (unitStill[u] || unitSettled[u]) {
                 unitSteps[u] = std::min(unitSteps[u] + 1, 1 << 20);
             } else {
                 unitSteps[u] = 0;
                 unitAsleep[u] = 0;
             }
+            // Asleep already, or never shaken: nothing to put at a midpoint.
+            if (unitAsleep[u] || !unitShook[u]) unitSettled[u] = 0;
         }
 
         // The veto travels one link a step. Falling asleep late costs nothing; a step early is a visible freeze.
@@ -413,13 +443,21 @@ namespace hf {
 
         for (std::size_t g = 1; g < G; ++g) {
             Group &gr = groups[g];
-            if (unitOf[g] < 0 || !unitStepped[std::size_t(unitOf[g])] || !unitAsleep[std::size_t(unitOf[g])]) continue;
+            if (unitOf[g] < 0 || !unitStepped[std::size_t(unitOf[g])]) continue;
+            const std::size_t u = std::size_t(unitOf[g]);
+            settles[g].working = unitBusy[u];
+            settles[g].waiting = !unitAsleep[u] && unitVetoed[u] && unitSteps[u] > 0;
+            if (!unitAsleep[u]) continue;
             gr.v = gr.w = Vec3{};
+            if (!unitSettled[std::size_t(unitOf[g])] || groupSettled[g] != 2) continue;
+            gr.c = settleCentre(settles[g]);
+            gr.q = settleOrientation(settles[g]);
         }
         for (BodySlot &b : bodies) {
             if (!b.alive || unitOf[std::size_t(b.group)] < 0) continue;
             const std::size_t u = std::size_t(unitOf[std::size_t(b.group)]);
             if (!unitStepped[u]) continue;
+            if (unitAsleep[u] && unitSettled[u]) ++settledBodies;
             b.stillSteps = unitSteps[u];
             b.asleep = unitAsleep[u];
         }

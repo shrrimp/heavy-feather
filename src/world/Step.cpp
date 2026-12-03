@@ -307,6 +307,7 @@ namespace hf {
             if (moves(g) && !faulted(g)) b.faultStreak = 0;
         }
         stats.islands = islands;
+        stats.settled = settledBodies;
         laps.lap(profile.end);
         profile.total = profile.begin + profile.machines + profile.contacts + profile.positions + profile.integrate +
                         profile.relax + profile.end;

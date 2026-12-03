@@ -40,6 +40,7 @@ set(HF_TEST_SOURCES
   RestingTests.cpp
   RopeTests.cpp
   SleepTests.cpp
+  SettleTests.cpp
   SoftContactTests.cpp
   SpatialTests.cpp
   StopTests.cpp

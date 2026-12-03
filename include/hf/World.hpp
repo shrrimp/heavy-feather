@@ -31,6 +31,9 @@ namespace hf {
         int rigidSubsteps = 0;
         double maxCorrection = 0.05; // m: the furthest a position correction may move a body in one sub-step
         bool sleeping = true;        // still bodies stop being stepped until something wakes them
+        // A body that only buzzes in place, a few millimetres at a few hertz, sleeps too, at the middle of its swing.
+        // Anything slower, a swing or a creep, keeps moving. See World::settling.
+        bool settling = true;
         // m/s: a body whose fastest point moves faster than this at the end of a step is a fault, like a NaN.
         double faultSpeed = std::numeric_limits<double>::infinity();
         // Looks for a NaN after every phase of every sub-step, not only once the step is done, so a fault names the
@@ -51,11 +54,26 @@ namespace hf {
         double end = 0.0; // restitution, the fault check, warm starts, sleep, what moved
     };
 
+    // A body's group as the settling sees it, for a readout: its swing about its midpoint over the last second or so,
+    // how often it crosses it, how far the midpoint has moved in this run, and for how long the run has held. Zero once
+    // it sleeps. See WorldSettings::settling.
+    struct Settling {
+        double amplitude = 0.0; // m, the largest swing, of its centre or of its turn at its radius
+        double offset = 0.0;    // m, from its midpoint this step, however far: a run that broke shows here
+        double hertz = 0.0;     // its fastest axis'
+        double drift = 0.0;     // m, since the run began
+        double seconds = 0.0;   // of the run
+        bool settled = false;
+        bool working = false; // its machine's drive at work, a hand on it or a spool on its rope: awake regardless
+        bool waiting = false; // still or settled, kept awake by something it touches or is jointed to
+    };
+
     struct WorldStats {
         int bodies = 0, joints = 0, contacts = 0, ropes = 0, belts = 0;
         int machines = 0, links = 0, dofs = 0, rows = 0;
         int lcpPivots = 0, lcpFallbacks = 0;
         int stepped = 0, asleep = 0; // bodies
+        int settled = 0;             // bodies that fell asleep this step at their midpoint, settled
         int islands = 0;             // stepped bodies touching or jointed to each other, apart from the rest
         int faults = 0;              // islands put back this step: see World::faults
         int rejected = 0;            // calls refused for values the world can't use, since the step before this one
@@ -131,6 +149,7 @@ namespace hf {
         // A body still for long enough falls asleep, and isn't stepped until a push, an edit or an awake neighbour
         // wakes it. Its contacts still matter: they tell the world what it rests on, at no cost to the solve.
         bool asleep(BodyId body) const;
+        Settling settling(BodyId body) const;
         void wake(BodyId body);
         // The body's shape changed: what rested on it, and what touches it in the next step's contacts, wakes.
         void reshaped(BodyId body);

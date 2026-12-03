@@ -203,6 +203,23 @@ namespace hf {
         return b && b->asleep;
     }
 
+    Settling World::settling(BodyId id) const {
+        const Impl &I = *impl_;
+        const BodySlot *b = I.body(id);
+        if (!b || b->group < 0 || std::size_t(b->group) >= I.settles.size()) return {};
+        const Settle &s = I.settles[std::size_t(b->group)];
+        if (!s.tracking) return {};
+        const double radius = I.groups[std::size_t(b->group)].radius;
+        return {.amplitude = settleAmplitude(s),
+                .offset = s.offset,
+                .hertz = settleHertz(s),
+                .drift = std::max(length(s.c2 - s.anchorC), radius * length(s.r2 - s.anchorR)),
+                .seconds = s.quiet,
+                .settled = s.settled,
+                .working = s.working,
+                .waiting = s.waiting};
+    }
+
     void World::wake(BodyId id) { wakeUp(impl_->body(id)); }
 
     void World::reshaped(BodyId id) {

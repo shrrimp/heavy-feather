@@ -84,6 +84,7 @@ namespace hf {
         }
         Group &g = groups[std::size_t(gi)];
         g = Group{};
+        if (std::size_t(gi) < settles.size()) settles[std::size_t(gi)] = Settle{};
         g.c = g.c0 = b.desc.position;
         g.q = g.q0 = b.desc.orientation;
         g.members = 1;
@@ -100,6 +101,7 @@ namespace hf {
 
     void World::Impl::freeGroup(int gi) {
         groups[std::size_t(gi)] = Group{};
+        if (std::size_t(gi) < settles.size()) settles[std::size_t(gi)] = Settle{};
         freeGroups.push_back(gi);
     }
 
@@ -288,6 +290,7 @@ namespace hf {
         placeWelds(find);
 
         groups.assign(1, Group{});
+        settles.clear();
         std::vector<int> groupOfRoot(n, -1);
         for (std::size_t i = 0; i < n; ++i) {
             BodySlot &b = bodies[i];

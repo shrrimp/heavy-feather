@@ -43,6 +43,16 @@ mass of everything attached to it.
   islands, the bodies touching or jointed to each other. Contacts between sleepers stay in the
   world with their impulses, so the host hands only pairs with an awake end, and a sleeper woken
   stands on what held it.
+- **Settling** (`WorldSettings::settling`, on by default; `world/Settle.cpp`): a body that never
+  stills but only buzzes in place sleeps too. Each awake group's pose is low-passed twice below
+  0.5 Hz; that slow part is its midpoint, what is left its swing. Settled is: the swing within
+  5 mm, crossing the midpoint at 2 Hz or faster (or under half a millimetre, at any rate), not
+  doubling from one half second to the next, and the midpoint within half a millimetre of where it
+  was plus a creep of a voxel in 200 s, held for 1.5 s after a second's warm-up. A sum of buzzes
+  at any frequencies over 2 Hz is still a buzz; a swing or a creep slower than that is motion and
+  keeps moving. A unit whose groups are all still or settled counts as still, and falls asleep as
+  any other, its buzzing groups put at their midpoints. Work keeps it awake as before: a drive at
+  work, a hand, a spool. `World::settling` reads one body's record.
 - **Faults**: a row only writes into the moving bodies of its own island, never into the ground
   or a sleeper it touches, so a NaN born in an island stays there. Once the step is done the world
   looks for one: an island that has one, or a body faster than the host allows, is put back as the

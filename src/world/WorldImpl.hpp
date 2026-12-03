@@ -8,6 +8,7 @@
 
 #include "hf/World.hpp"
 #include "solver/Machine.hpp"
+#include "world/Settle.hpp"
 #include "world/Storage.hpp"
 
 namespace hf {
@@ -415,6 +416,10 @@ namespace hf {
         BoxLcpScratch exactLcp;
         int rowsOfKind[2] = {0, 0}; // rigid, machine
         std::vector<std::uint8_t> seeded, reached, unitStepped, unitStill, unitAsleep, unitVetoed;
+        // Per group, kept beside the groups rather than in them, out of the solver's way.
+        std::vector<Settle> settles;
+        std::vector<std::uint8_t> groupSettled, unitSettled, unitBusy, unitShook;
+        int settledBodies = 0; // put to sleep at their midpoint this step
 
         BodySlot *body(BodyId id);
         const BodySlot *body(BodyId id) const;

@@ -26,6 +26,7 @@ set(HF_SOURCES
   world/Moves.cpp
   world/Ropes.cpp
   world/Routes.cpp
+  world/Settle.cpp
   world/Sleep.cpp
   world/Step.cpp
   world/World.cpp)
