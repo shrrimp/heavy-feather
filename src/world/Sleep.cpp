@@ -424,8 +424,10 @@ namespace hf {
                 unitSteps[u] = 0;
                 unitAsleep[u] = 0;
             }
-            // Asleep already, or never shaken: nothing to put at a midpoint.
-            if (unitAsleep[u] || !unitShook[u]) unitSettled[u] = 0;
+            // Asleep already, or still all along: it falls asleep as it always did. Shaken, its buzzing groups are put
+            // at their midpoints as it does (2).
+            if (unitAsleep[u] || (unitStill[u] && !unitShook[u])) unitSettled[u] = 0;
+            else if (unitShook[u]) unitSettled[u] = 2;
         }
 
         // The veto travels one link a step. Falling asleep late costs nothing; a step early is a visible freeze.
@@ -449,7 +451,7 @@ namespace hf {
             settles[g].waiting = !unitAsleep[u] && unitVetoed[u] && unitSteps[u] > 0;
             if (!unitAsleep[u]) continue;
             gr.v = gr.w = Vec3{};
-            if (!unitSettled[std::size_t(unitOf[g])] || groupSettled[g] != 2) continue;
+            if (unitSettled[std::size_t(unitOf[g])] != 2 || groupSettled[g] != 2) continue;
             gr.c = settleCentre(settles[g]);
             gr.q = settleOrientation(settles[g]);
         }
