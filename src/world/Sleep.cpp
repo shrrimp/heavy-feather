@@ -290,9 +290,11 @@ namespace hf {
             if (j.alive && j.desc.a.valid() && j.desc.b.valid())
                 link(body(j.desc.a), body(j.desc.b), {.conducts = true, .jointed = true});
         // A rope ties everything that moves along it, past whatever doesn't: a load hung over a pulley on the ground
-        // and the winch that holds it are one island.
-        for (const RopeSlot &r : ropes) {
+        // and the winch that holds it are one island. A slack one ties nothing until it could come taut.
+        for (RopeSlot &r : ropes) {
             if (!r.alive || r.broken) continue;
+            r.engaged = ropeEngaged(r);
+            if (!r.engaged) continue;
             const BodySlot *last = nullptr;
             for (const RopePoint &p : r.route) {
                 const BodySlot *b = body(p.body);

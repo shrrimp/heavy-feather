@@ -491,6 +491,7 @@ namespace hf {
         void afterRopes();                 // each sub-step, its velocities solved: the spools' length
         void endRopes();                   // once the step is done: peaks, breaks
         void wakeRope(const RopeSlot &r);
+        bool ropeEngaged(const RopeSlot &r);
         double ropeSpanIn(const RopeSlot &r, const MachineData &md) { return spanIn(r.route, r.bends, false, md); }
         double spanIn(const std::vector<RopePoint> &route, const std::vector<RopeBendState> &bends, bool closed,
                       const MachineData &md);

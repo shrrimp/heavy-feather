@@ -165,6 +165,22 @@ namespace hf {
         for (const RopePoint &p : r.route) wakeUp(body(p.body));
     }
 
+    // A ROPE SLACK by more than what it runs between could take up in two steps pulls nothing, so it ties nothing:
+    // not into one island, not into one sleep. Two machines parked on a slack tow rope sleep apart, and come together
+    // again as it closes. Pulling, wound, new or rerouted, it is engaged.
+    bool World::Impl::ropeEngaged(const RopeSlot &r) {
+        constexpr double kSlack = 0.05; // m, besides the closing
+        if (r.force > 0.0 || r.lever != 0.0 || !r.laid) return true;
+        double closing = 0.0;
+        for (const RopePoint &p : r.route) {
+            const BodySlot *s = body(p.body);
+            if (!s || s->group < 0) continue;
+            const Group &g = groups[std::size_t(s->group)];
+            closing += length(g.v) + length(g.w) * g.radius;
+        }
+        return r.length - r.span < kSlack + 2.0 * closing * stepDt;
+    }
+
     // Once a step: which ropes are stepped, each one's points on their groups, and how it is solved. A rope with
     // nothing moving on it waits, keeping its tension; one inside one machine is that machine's; the rest are swept,
     // and make their islands machine islands.
@@ -197,6 +213,10 @@ namespace hf {
                 else if (machine != m) swept = true;
             }
             if (island < 0) continue;
+            if (!r.engaged) {
+                r.force = 0.0;
+                continue;
+            }
             r.machine = r.held = swept ? -1 : machine;
             r.island = island;
             r.length0 = r.length;
@@ -233,6 +253,7 @@ namespace hf {
         if (first) settleSides(r.route, r.bends);
         r.span = laySpan(r.route, r.bends, first, false);
         r.placed = true;
+        r.laid = true;
         if (r.slipping) r.length = withinSpools(r.desc, std::max(r.length, r.span));
     }
 
@@ -594,6 +615,7 @@ namespace hf {
         r->route = std::move(points);
         r->bends = std::move(bends);
         r->placed = r->placed && kept;
+        r->laid = false;
         I.wakeRope(*r);
         return true;
     }

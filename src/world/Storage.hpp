@@ -125,6 +125,8 @@ namespace hf {
         double span = 0.0;       // m along its route
         bool slipping = false;   // at its cap last sub-step: paying out under the load
         bool broken = false;
+        bool laid = false;       // its span is its route's as it lay at the last step's end
+        bool engaged = true;     // this step: pulling, or slack by less than it could take up (ropeEngaged)
         // N its row may pull this step.
         double cap = std::numeric_limits<double>::infinity();
 

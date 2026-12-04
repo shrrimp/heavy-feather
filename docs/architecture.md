@@ -40,7 +40,9 @@ mass of everything attached to it.
   its cap.
 - **Sleep**: a body still for a few steps falls asleep and stops being stepped, until a push, an
   edit or an awake neighbour wakes it. A machine sleeps whole. What is stepped splits into
-  islands, the bodies touching or jointed to each other. Contacts between sleepers stay in the
+  islands, the bodies touching, jointed or roped to each other. A rope slack by more than what
+  it runs between could take up in two steps ties nothing, so two machines on a slack tow rope
+  sleep apart and come together as it closes. Contacts between sleepers stay in the
   world with their impulses, so the host hands only pairs with an awake end, and a sleeper woken
   stands on what held it.
 - **Settling** (`WorldSettings::settling`, on by default; `world/Settle.cpp`): a body that never

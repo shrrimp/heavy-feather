@@ -518,6 +518,32 @@ TEST_CASE("a spool at work keeps its load awake; braked and still, it sleeps") {
     CHECK_MESSAGE(!k.w.asleep(k.load), "the lever wakes it");
 }
 
+TEST_CASE("two boxes on a slack rope sleep apart; pulled taut, it wakes the sleeper and drags it") {
+    host::Host h;
+    const Vec3 half{0.25, 0.25, 0.25};
+    const BodyId a = h.addBox(Vec3{0, 0.25, 0}, Quat{}, half, 50.0);
+    const BodyId b = h.addBox(Vec3{3, 0.25, 0}, Quat{}, half, 5.0);
+    const RopeId r = rope(h.world, rigid(3.0), {on(h.world, a, Vec3{0.25, 0.25, 0}), on(h.world, b, Vec3{2.75, 0.25, 0})});
+    // The first slid to and fro across the rope's half metre of slack, never taking it up.
+    for (int s = 0; s < 180; ++s) {
+        h.world.setVelocity(a, Vec3{0, 0, (s / 30) % 2 ? -0.5 : 0.5}, Vec3{});
+        h.step(kDt);
+    }
+    CHECK_MESSAGE(!h.world.asleep(a), "the one moved is awake");
+    CHECK_MESSAGE(h.world.asleep(b), "the other, a slack rope away, sleeps");
+    CHECK(h.world.ropeTension(r) == 0.0);
+    const Vec3 was = h.world.position(b);
+    double most = 0.0;
+    for (int s = 0; s < 90; ++s) {
+        h.world.setVelocity(a, Vec3{-1, 0, 0}, Vec3{});
+        h.step(kDt);
+        most = std::max(most, h.world.ropeSpan(r) - 3.0);
+    }
+    CHECK_MESSAGE(!h.world.asleep(b), "pulled taut, it wakes");
+    CHECK_MESSAGE(h.world.position(b).x < was.x - 0.5, "and is dragged after the first");
+    CHECK_MESSAGE(most < 2e-3, "the rope taut at once, never stretched past its length: " << most);
+}
+
 TEST_CASE("a rope pulled harder than it is strong breaks, and is mended by setRope") {
     World w;
     const BodyId load = ball(w, Vec3{0, -1, 0}, 100.0);
