@@ -27,7 +27,7 @@ namespace hf {
         // The blocks judged: this one and the full ones before it.
         int judged(const Settle &s) { return std::min(s.blocks, kSettleBlocks) + 1; }
 
-        bool sample(Settle &s, const Vec3 &c, const Quat &q, double radius, double dt) {
+        bool sample(Settle &s, const Vec3 &c, const Quat &q, double radius, double dt, const WorldSettings &w) {
             s.broke = false;
             Vec3 r = s.tracking ? rotationVectorOf(q * conjugate(s.ref)) : Vec3{};
             if (!s.tracking || length(r) > kSettleTurn) {
@@ -44,8 +44,8 @@ namespace hf {
             const Vec3 fast = c - s.c2, turn = radius * (r - s.r2);
             const double amp = std::max(length(fast), length(turn));
             s.offset = amp;
-            const double drift = kSettleDrift + kSettleCreep * s.quiet;
-            if (s.held && (length(c - s.anchorC) > kSettleDrift || radius * length(r - s.anchorR) > kSettleDrift)) {
+            const double drift = w.settleDrift + w.settleCreep * s.quiet;
+            if (s.held && (length(c - s.anchorC) > w.settleDrift || radius * length(r - s.anchorR) > w.settleDrift)) {
                 settleRestart(s);
                 s.broke = true;
                 return false;
@@ -87,7 +87,7 @@ namespace hf {
                 s.blocks = std::min(s.blocks + 1, kSettleBlocks);
             }
             if (s.blocks < kSettleBlocks) return false;
-            return settleAmplitude(s) <= kSettleStill || settleHertz(s) >= kSettleHertz;
+            return settleAmplitude(s) <= w.settleStill || settleHertz(s) >= kSettleHertz;
         }
 
     } // namespace
@@ -109,8 +109,8 @@ namespace hf {
         s.held = true;
     }
 
-    bool settleSample(Settle &s, const Vec3 &c, const Quat &q, double radius, double dt) {
-        s.settled = sample(s, c, q, radius, dt);
+    bool settleSample(Settle &s, const Vec3 &c, const Quat &q, double radius, double dt, const WorldSettings &w) {
+        s.settled = sample(s, c, q, radius, dt, w);
         return s.settled;
     }
 

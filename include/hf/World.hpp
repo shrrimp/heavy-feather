@@ -34,6 +34,12 @@ namespace hf {
         // A body that only buzzes in place, a few millimetres at a few hertz, sleeps too, at the middle of its swing.
         // Anything slower, a swing or a creep, keeps moving. See World::settling.
         bool settling = true;
+        // Settling's tolerances: m, a swing this small at any frequency is no swing at all; m, the most a midpoint
+        // may move while it settles; m/s, the most it may creep on top of that.
+        double settleStill = 5e-4, settleDrift = 5e-4, settleCreep = 2.5e-4;
+        // A swing, a spin or a rock slower than restSpeed (m/s) for a second, with nothing working it, dies away at
+        // restDamping (1/s) as friction and air would end it, and then settles. 0: it swings on.
+        double restDamping = 0.0, restSpeed = 0.15;
         // m/s: a body whose fastest point moves faster than this at the end of a step is a fault, like a NaN.
         double faultSpeed = std::numeric_limits<double>::infinity();
         // Looks for a NaN after every phase of every sub-step, not only once the step is done, so a fault names the

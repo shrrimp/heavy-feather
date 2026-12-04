@@ -2,6 +2,7 @@
 
 #include <cstdint>
 
+#include "hf/World.hpp"
 #include "hf/math/Quat.hpp"
 #include "hf/math/Vec3.hpp"
 
@@ -15,15 +16,13 @@ namespace hf {
     constexpr double kSettleHertz = 2.0;      // the slowest oscillation that is a buzz; anything slower is motion
     constexpr double kSettleCutoff = 0.5;     // Hz, of the low pass that finds the midpoint
     constexpr double kSettleAmplitude = 5e-3; // m, the most the fast part may reach from the midpoint
-    constexpr double kSettleDrift = 5e-4;     // m, the most the midpoint may move while it settles,
-    constexpr double kSettleCreep = 2.5e-4;   // m/s, and the most it may creep on top of that: a voxel in 200 s
     constexpr double kSettleWarm = 1.0;       // s the low pass takes to find the midpoint, before a run starts
     constexpr double kSettleBlock = 0.5;      // s: a run is judged over its last kSettleBlocks of these
     constexpr int kSettleBlocks = 3;
     constexpr double kSettleGrowth = 2.0; // the most the swing may grow from one block to the next
     constexpr double kSettleNoise = 2e-5; // m: the fast part this near zero is on neither side of it
-    constexpr double kSettleStill = 5e-4; // m: a swing this small, at any frequency, is no swing at all
     constexpr double kSettleTurn = 0.5;   // rad from its reference before the turn is measured afresh
+    constexpr double kRestAfter = 1.0;    // s slow before rest damping takes it: a fall or a topple starts slow
 
     struct Settle {
         bool tracking = false;
@@ -48,7 +47,7 @@ namespace hf {
     };
 
     // One step's pose into the record. True: settled.
-    bool settleSample(Settle &s, const Vec3 &c, const Quat &q, double radius, double dt);
+    bool settleSample(Settle &s, const Vec3 &c, const Quat &q, double radius, double dt, const WorldSettings &w);
     void settleRestart(Settle &s);
     // Put at its midpoint to sleep: the record goes on from there, so a sleeper stepped beside something awake that
     // moves off it is seen to.

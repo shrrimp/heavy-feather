@@ -26,7 +26,7 @@ namespace {
             Vec3 c;
             Quat q;
             at(t, c, q);
-            if (settleSample(s, c, q, radius, kDt)) return t;
+            if (settleSample(s, c, q, radius, kDt, WorldSettings{})) return t;
             t += kDt;
         }
         return -1.0;
@@ -194,7 +194,8 @@ TEST_CASE("a buzz settles at uneven steps") {
     while (t < 5.0 && at < 0.0) {
         const double dt = step(rng);
         t += dt;
-        if (settleSample(s, kAt + Vec3{0, 0, 2e-3 * std::sin(kTau * 3.0 * t)}, Quat{}, 0.5, dt)) at = t;
+        if (settleSample(s, kAt + Vec3{0, 0, 2e-3 * std::sin(kTau * 3.0 * t)}, Quat{}, 0.5, dt, WorldSettings{}))
+            at = t;
     }
     CHECK(at > 0.0);
     CHECK(length(settleCentre(s) - kAt) < 1e-4);
@@ -305,4 +306,46 @@ TEST_CASE("put to sleep at its midpoint, stepped beside something awake, it wake
     }
     CHECK_MESSAGE(woke >= 0, "it wakes");
     CHECK_MESSAGE(woke < 6, "within half a millimetre: " << woke << " steps");
+}
+
+TEST_CASE("a drive stalled against something short of its target lets its machine sleep") {
+    host::Host h;
+    const Vec3 pivot{0, 1.0, 0};
+    const BodyId arm = h.addBox(pivot + Vec3{1.0, 0, 0}, Quat{}, Vec3{1.0, 0.05, 0.05}, 50.0);
+    h.addBox(Vec3{1.6, 1.4, 0}, Quat{}, Vec3{0.2, 0.05, 0.3}, 0.0);
+    JointDesc servo = h.jointAt(JointType::Servo, BodyId{}, arm, pivot, Vec3{0, 0, 1});
+    servo.speed = 0.5;
+    servo.target = 0.6;
+    const JointId drive = h.addJoint(servo);
+    run(h, 6.0);
+    CHECK_MESSAGE(h.world.jointPosition(drive) < 0.4, "the block stops it short");
+    CHECK_MESSAGE(h.world.asleep(arm), "and pressed there, still, it sleeps");
+}
+
+TEST_CASE("with rest damping, a slow pendulum dies away and then sleeps") {
+    WorldSettings s;
+    s.restDamping = 0.5;
+    s.settleStill = 2e-3;
+    s.settleDrift = 1e-3;
+    s.settleCreep = 1e-3;
+    host::Host h(s);
+    const Vec3 pivot{0, 2.0, 0};
+    const BodyId bob = h.addSphere(pivot + Vec3{std::sin(0.04), -std::cos(0.04), 0}, 0.1, 2.0);
+    h.addJoint(h.jointAt(JointType::Hinge, BodyId{}, bob, pivot, Vec3{0, 0, 1}));
+    run(h, 2.0);
+    CHECK_MESSAGE(!h.world.asleep(bob), "still swinging at 2 s");
+    run(h, 28.0);
+    CHECK_MESSAGE(h.world.asleep(bob), "asleep by 30 s");
+}
+
+TEST_CASE("rest damping leaves a fall from rest alone") {
+    const auto fallen = [](double damping) {
+        WorldSettings s;
+        s.restDamping = damping;
+        host::Host h(s);
+        const BodyId box = h.addBox(Vec3{0, 5.0, 0}, Quat{}, Vec3{0.2, 0.2, 0.2}, 5.0);
+        run(h, 0.5);
+        return h.world.centerOfMass(box).y;
+    };
+    CHECK(fallen(0.5) == fallen(0.0));
 }

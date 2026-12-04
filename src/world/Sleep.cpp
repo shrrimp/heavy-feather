@@ -60,13 +60,15 @@ namespace hf {
         // A drive moving its machine, or pushing to: an operator's lever held, a setpoint on its way, a drive still
         // bringing itself back to it, a motor on.
         bool atWork(const JointSlot &j) {
-            constexpr double kOff = 1e-4; // m or rad
+            constexpr double kOff = 1e-4;   // m or rad
+            constexpr double kStall = 1e-6; // m or rad a step: short of its aim and no longer closing, it stalled
             const JointDesc &d = j.desc;
             if (d.type == JointType::Motor) return d.target != 0.0;
             if (!positionDrive(d.type)) return false;
+            if (j.lever != 0.0 || j.targetFrom != d.target) return true;
             const bool held = std::isfinite(d.maxForce) && j.locked;
             const double want = driveAim(j, held);
-            return j.lever != 0.0 || j.targetFrom != d.target || std::fabs(j.position - want) > kOff;
+            return std::fabs(j.position - want) > kOff && std::fabs(j.position - j.positionPrev) > kStall;
         }
 
         void wakeNext(World::Impl &I, std::uint64_t key) {
@@ -339,7 +341,10 @@ namespace hf {
     // the same way, and its settled groups are put at their midpoints as it does.
     void World::Impl::endSleep() {
         settledBodies = 0;
-        if (!settings.sleeping) return;
+        if (!settings.sleeping) {
+            for (Group &g : groups) g.slowFor = 0.0;
+            return;
+        }
         const std::size_t G = groups.size(), U = G + machines.size();
         unitOf.assign(G, -1);
         for (std::size_t g = 1; g < G; ++g)
@@ -376,8 +381,8 @@ namespace hf {
             if (!still) unitStill[u] = 0;
             if (!settings.settling) continue;
             // 2: settled about a midpoint far enough off to be worth putting it at.
-            if (settleSample(settles[g], gr.c, gr.q, gr.radius, stepDt) && !faulted(gr))
-                groupSettled[g] = settleAmplitude(settles[g]) > kSettleStill ? 2 : 1;
+            if (settleSample(settles[g], gr.c, gr.q, gr.radius, stepDt, settings) && !faulted(gr))
+                groupSettled[g] = settleAmplitude(settles[g]) > settings.settleStill ? 2 : 1;
             if (!groupSettled[g] && !still) unitSettled[u] = 0;
             if (groupSettled[g] == 2 || !still) unitShook[u] = 1;
             if (settles[g].broke) unitRestless[u] = 1;
@@ -451,12 +456,27 @@ namespace hf {
             if (unitStepped[u] && unitSteps[u] >= kStillSteps && (unitAsleep[u] || !unitVetoed[u])) unitAsleep[u] = 1;
             else if (unitStepped[u]) unitAsleep[u] = 0;
 
+        // Slow a while with nothing working it, a swing, a spin or a rock dies away as friction and air would end it:
+        // a whole unit at once, so a machine's links keep moving together.
+        unitSlow.assign(U, settings.settling && settings.restDamping > 0.0 ? 1 : 0);
+        for (std::size_t g = 1; g < G; ++g) {
+            const Group &gr = groups[g];
+            if (unitOf[g] < 0 || gr.frozen) continue;
+            const double spin = length(gr.w) * gr.radius, top = settings.restSpeed;
+            if (gr.kinematic || dot(gr.v, gr.v) >= top * top || spin >= top) unitSlow[std::size_t(unitOf[g])] = 0;
+        }
         for (std::size_t g = 1; g < G; ++g) {
             Group &gr = groups[g];
             if (unitOf[g] < 0 || !unitStepped[std::size_t(unitOf[g])]) continue;
             const std::size_t u = std::size_t(unitOf[g]);
             settles[g].working = unitBusy[u];
             settles[g].waiting = !unitAsleep[u] && unitVetoed[u] && unitSteps[u] > 0;
+            gr.slowFor = unitSlow[u] && !unitBusy[u] && !unitAsleep[u] ? gr.slowFor + stepDt : 0.0;
+            if (gr.slowFor >= kRestAfter) {
+                const double k = 1.0 / (1.0 + stepDt * settings.restDamping);
+                gr.v *= k;
+                gr.w *= k;
+            }
             if (!unitAsleep[u]) continue;
             gr.v = gr.w = Vec3{};
             if (unitSettled[std::size_t(unitOf[g])] != 2 || groupSettled[g] != 2) continue;

@@ -234,6 +234,7 @@ namespace hf {
 
         double gravityScale = 1.0;
         double damping = 0.0;
+        double slowFor = 0.0; // s its unit has been slow, with nothing working it
 
         bool isStatic = true;
         bool fixedRotation = false; // a member's BodyDesc::fixedRotation: invInertiaBody is zero, w stays zero
