@@ -199,6 +199,11 @@ namespace hf {
             ++rowStart[std::size_t(c.island) + 1];
         }
         for (std::size_t i = 1; i <= L; ++i) rowStart[i] += rowStart[i - 1];
+        // Side by side only with three islands or more that have work, a machine or a heap of rows: each share of the
+        // workers costs a wake, which a light step would spend more on than it saves.
+        int busy = 0;
+        for (std::size_t i = 0; i < L; ++i) busy += machineStart[i + 1] > machineStart[i] || rowStart[i + 1] - rowStart[i] >= 16;
+        sideBySide = busy >= 3;
         heads.assign(rowStart.begin(), rowStart.end() - 1);
         for (const ContactData &c : contacts) contactScratch[std::size_t(heads[std::size_t(c.island)]++)] = c;
         contacts.swap(contactScratch);
@@ -647,12 +652,12 @@ namespace hf {
     // The biased sweeps. The proximal anchor is re-taken each outer pass, so the impulse bleed cancels at the fixed
     // point. A machine's capped drives and limits are swept in the same loop as the contacts that load them.
     void World::Impl::solveContacts() {
-        for (std::size_t island = 0; island < std::size_t(islands); ++island) {
+        eachIsland([&](std::size_t island) {
             // Each pass its own islands; a rigid island's rows are its lean ones.
-            if ((machineIsland[island] != 0) != (pass == 0)) continue;
+            if ((machineIsland[island] != 0) != (pass == 0)) return;
             if (!machineIsland[island]) {
                 solveRigidIsland(int(island));
-                continue;
+                return;
             }
             const IslandPart part = partOf(*this, island);
             const int *island_machines = machineOrder.data() + part.machineBegin;
@@ -674,7 +679,7 @@ namespace hf {
                     sweepBounded(*this, island_machines, part.machineCount);
                 }
             }
-        }
+        });
         if (pass == 1) rigidVelocitiesOut();
     }
 
@@ -687,12 +692,12 @@ namespace hf {
             const ContactData &c = contacts[std::size_t(p.contact)];
             p.vtarget = std::min(0.0, contactDepth(c) - sinkReach(c.in)) / h;
         }
-        for (std::size_t island = 0; island < std::size_t(islands); ++island) {
+        eachIsland([&](std::size_t island) {
             // Each pass its own islands; a rigid island's rows are its lean ones.
-            if ((machineIsland[island] != 0) != (pass == 0)) continue;
+            if ((machineIsland[island] != 0) != (pass == 0)) return;
             if (!machineIsland[island]) {
                 relaxRigidIsland(int(island));
-                continue;
+                return;
             }
             const IslandPart part = partOf(*this, island);
             const int *island_machines = machineOrder.data() + part.machineBegin;
@@ -701,17 +706,17 @@ namespace hf {
                 flushRuns(*this, false, island_machines, part.machineCount);
                 sweepBounded(*this, island_machines, part.machineCount);
             }
-        }
+        });
         if (pass == 1) rigidVelocitiesOut();
     }
 
     void World::Impl::solveContactPositions() {
-        for (std::size_t island = 0; island < std::size_t(islands); ++island) {
+        eachIsland([&](std::size_t island) {
             // Each pass its own islands; a rigid island's rows are its lean ones.
-            if ((machineIsland[island] != 0) != (pass == 0)) continue;
+            if ((machineIsland[island] != 0) != (pass == 0)) return;
             if (!machineIsland[island]) {
                 rigidPositions(int(island));
-                continue;
+                return;
             }
             const IslandPart part = partOf(*this, island);
             const bool ropesHere = !ropeStart.empty() && ropeStart[island + 1] > ropeStart[island];
@@ -741,7 +746,7 @@ namespace hf {
                     machineImpulse(*this, p, true, 1, &app);
                 }
             }
-        }
+        });
         flushRuns(*this, true);
         if (pass == 1) rigidPositionsOut();
     }

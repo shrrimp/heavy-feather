@@ -382,6 +382,7 @@ namespace hf {
     // One sweep of an island's swept ropes, on the velocity or on the position pass's pseudo-velocity. One rope is a
     // row; several are one block, solved exactly given what everything else in the island is doing.
     void World::Impl::sweepRopes(int island, bool pseudo) {
+        SolveScratch &sc = scratch();
         if (ropeStart.empty()) return;
         const int begin = ropeStart[std::size_t(island)], n = ropeStart[std::size_t(island) + 1] - begin;
         if (n == 0) return;
@@ -403,14 +404,14 @@ namespace hf {
         // w = (S + Γ) x + (v - S λ - target): free rows meet their target, rows at 0 open, rows at their cap pull it.
         const double *S = ropeS.data() + ropeBlockStart[std::size_t(island)];
         const std::size_t m = std::size_t(n);
-        ropeA.assign(S, S + m * m);
-        ropeB.resize(m);
-        ropeLo.assign(m, 0.0);
-        ropeHi.resize(m);
-        ropeX.resize(m);
-        ropeV.resize(m);
-        ropeState.resize(m);
-        for (std::size_t i = 0; i < m; ++i) ropeV[i] = velocityOf(*this, ropePreps[std::size_t(begin) + i], pseudo);
+        sc.ropeA.assign(S, S + m * m);
+        sc.ropeB.resize(m);
+        sc.ropeLo.assign(m, 0.0);
+        sc.ropeHi.resize(m);
+        sc.ropeX.resize(m);
+        sc.ropeV.resize(m);
+        sc.ropeState.resize(m);
+        for (std::size_t i = 0; i < m; ++i) sc.ropeV[i] = velocityOf(*this, ropePreps[std::size_t(begin) + i], pseudo);
         for (std::size_t i = 0; i < m; ++i) {
             const RopePrep &p = ropePreps[std::size_t(begin) + i];
             const double l = pseudo ? p.pseudo : p.lambda;
@@ -418,19 +419,19 @@ namespace hf {
             for (std::size_t j = 0; j < m; ++j)
                 Sl += S[i * m + j] *
                       (pseudo ? ropePreps[std::size_t(begin) + j].pseudo : ropePreps[std::size_t(begin) + j].lambda);
-            ropeA[i * m + i] += p.gamma;
-            ropeB[i] = ropeV[i] - Sl - (pseudo ? p.posTarget : p.target);
-            ropeHi[i] = pseudo ? (rigid(p) ? kInf : 0.0) : p.hi;
-            ropeX[i] = l;
-            ropeState[i] = RowState::Free;
-            if (l <= 0.0) ropeState[i] = RowState::AtLo;
-            else if (l >= ropeHi[i]) ropeState[i] = RowState::AtHi;
+            sc.ropeA[i * m + i] += p.gamma;
+            sc.ropeB[i] = sc.ropeV[i] - Sl - (pseudo ? p.posTarget : p.target);
+            sc.ropeHi[i] = pseudo ? (rigid(p) ? kInf : 0.0) : p.hi;
+            sc.ropeX[i] = l;
+            sc.ropeState[i] = RowState::Free;
+            if (l <= 0.0) sc.ropeState[i] = RowState::AtLo;
+            else if (l >= sc.ropeHi[i]) sc.ropeState[i] = RowState::AtHi;
         }
-        solveBoxLcp(ropeA, ropeB, ropeLo, ropeHi, n, ropeX, ropeState, ropeLcp);
+        solveBoxLcp(sc.ropeA, sc.ropeB, sc.ropeLo, sc.ropeHi, n, sc.ropeX, sc.ropeState, sc.ropeLcp);
         for (std::size_t i = 0; i < m; ++i) {
             RopePrep &p = ropePreps[std::size_t(begin) + i];
             double &l = pseudo ? p.pseudo : p.lambda;
-            const double nl = std::isfinite(ropeX[i]) ? ropeX[i] : l;
+            const double nl = std::isfinite(sc.ropeX[i]) ? sc.ropeX[i] : l;
             const double dl = nl - l;
             l = nl;
             applyRope(*this, p, dl, pseudo);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <span>
@@ -105,6 +107,11 @@ namespace hf {
 
         const WorldSettings &settings() const;
         void setSettings(const WorldSettings &settings);
+        // The host's workers: run(n, f) calls f(0) .. f(n - 1), on any threads, and returns once all are done. Islands
+        // then solve side by side when there are enough of them busy to pay for it, each exactly as alone. Unset, one
+        // thread.
+        using Parallel = std::function<void(std::size_t, const std::function<void(std::size_t)> &)>;
+        void setParallel(Parallel run);
 
         // Refused: a dynamic body without a positive mass, or whose inertia isn't symmetric positive definite.
         BodyId addBody(const BodyDesc &desc);

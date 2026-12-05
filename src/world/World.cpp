@@ -109,6 +109,8 @@ namespace hf {
     World &World::operator=(World &&) noexcept = default;
 
     const WorldSettings &World::settings() const { return impl_->settings; }
+    void World::setParallel(Parallel run) { impl_->parallel = std::move(run); }
+
     void World::setSettings(const WorldSettings &settings) {
         impl_->settings = settings;
         for (BodySlot &b : impl_->bodies) wakeUp(&b);

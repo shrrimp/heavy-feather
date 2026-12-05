@@ -120,7 +120,7 @@ namespace hf {
         if (machinesPass) {
             measureRopes();
             measureBelts();
-            for (int mi : steppedMachines) solveInternal(machines[std::size_t(mi)]);
+            eachIslandsMachines([&](MachineData &md) { solveInternal(md); });
         }
         afterPhase(FaultPhase::Internal, i);
         laps.lap(profile.machines);
@@ -137,14 +137,13 @@ namespace hf {
         afterPhase(FaultPhase::Contacts, i);
         if (machinesPass) {
             recordGrips();
-            for (int mi : steppedMachines) afterContacts(machines[std::size_t(mi)]);
+            eachIslandsMachines([&](MachineData &md) { afterContacts(md); });
             afterRopes();
         }
         afterPhase(FaultPhase::AfterContacts, i);
         laps.lap(profile.contacts);
 
-        if (machinesPass)
-            for (int mi : steppedMachines) solvePositions(machines[std::size_t(mi)]);
+        if (machinesPass) eachIslandsMachines([&](MachineData &md) { solvePositions(md); });
         afterPhase(FaultPhase::Positions, i);
         solveContactPositions();
         for (int gi : mine)
@@ -159,17 +158,15 @@ namespace hf {
             else if (g.kinematic) moveKinematic(g, double(i + 1) * h, i == n - 1);
         }
         if (machinesPass)
-            for (int mi : steppedMachines) {
-                MachineData &md = machines[std::size_t(mi)];
+            eachIslandsMachines([&](MachineData &md) {
                 liveAnchors(md);
                 integrate(md);
-            }
+            });
         afterPhase(FaultPhase::Integrate, i);
         laps.lap(profile.integrate);
 
         relaxContacts();
-        if (machinesPass)
-            for (int mi : steppedMachines) writeVelocities(machines[std::size_t(mi)]);
+        if (machinesPass) eachIslandsMachines([&](MachineData &md) { writeVelocities(md); });
         afterPhase(FaultPhase::Relax, i);
         laps.lap(profile.relax);
     }

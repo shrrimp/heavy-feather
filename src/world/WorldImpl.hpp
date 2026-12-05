@@ -340,10 +340,7 @@ namespace hf {
         std::vector<int> ropeStart;
         std::vector<std::size_t> ropeBlockStart; // per island, into ropeS: its ropes' couplings, n × n
         std::vector<double> ropeS;
-        std::vector<double> ropeA, ropeB, ropeLo, ropeHi, ropeX, ropeV; // an island's rope block, being solved
         std::vector<RopeBendState> ropeScratch;
-        std::vector<RowState> ropeState;
-        BoxLcpScratch ropeLcp;
         std::vector<RopeId> brokenRopes; // the last step's
         std::vector<BeltId> brokenBelts;
         std::vector<double> arena;
@@ -392,6 +389,23 @@ namespace hf {
         std::vector<Touch> touches, touchScratch;
         std::vector<int> linkStart, linkOf, floodDepth, floodQueue, unitOf, unitSteps, islandOf;
         int islands = 0;
+        // The host's workers, and whether this step's islands are many and busy enough to share them out.
+        World::Parallel parallel;
+        bool sideBySide = false;
+        template <class F> void eachIsland(F &&f) {
+            const std::size_t L = std::size_t(islands);
+            if (sideBySide && parallel) {
+                parallel(L, std::function<void(std::size_t)>(f));
+                return;
+            }
+            for (std::size_t i = 0; i < L; ++i) f(i);
+        }
+        // An island's stepped machines, in the order they always solve in.
+        template <class F> void eachIslandsMachines(F &&f) {
+            eachIsland([&](std::size_t i) {
+                for (int k = machineStart[i]; k < machineStart[i + 1]; ++k) f(machines[std::size_t(machineOrder[std::size_t(k)])]);
+            });
+        }
         // This step's moving and kinematic groups, and its stepped machines: what a sub-step loops over. A step is two
         // passes, each of its own sub-steps: the machine islands', then the rigid islands'. Each loops over its own
         // groups, the kinematic ones in both.
@@ -409,11 +423,21 @@ namespace hf {
         std::vector<int> rigidStart, slotOfGroup;
         // Per island: a heavy body rests on a light one this step, and its contacts are solved exactly this sub-step.
         std::vector<std::uint8_t> heavyIsland, exactIsland;
-        std::vector<ExactRow> exactRows;
-        std::vector<double> exactA, exactB, exactLo, exactHi, exactX, exactX0;
-        std::vector<RowState> exactState;
-        std::vector<Follow> exactFollow;
-        BoxLcpScratch exactLcp;
+        // An island's exact solve and its rope block, being solved: a thread's own, as islands solve side by side.
+        struct SolveScratch {
+            std::vector<double> ropeA, ropeB, ropeLo, ropeHi, ropeX, ropeV;
+            std::vector<RowState> ropeState;
+            BoxLcpScratch ropeLcp;
+            std::vector<ExactRow> exactRows;
+            std::vector<double> exactA, exactB, exactLo, exactHi, exactX, exactX0;
+            std::vector<RowState> exactState;
+            std::vector<Follow> exactFollow;
+            BoxLcpScratch exactLcp;
+        };
+        static SolveScratch &scratch() {
+            thread_local SolveScratch s;
+            return s;
+        }
         int rowsOfKind[2] = {0, 0}; // rigid, machine
         std::vector<std::uint8_t> seeded, reached, unitStepped, unitStill, unitAsleep, unitVetoed;
         // Per group, kept beside the groups rather than in them, out of the solver's way.
