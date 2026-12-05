@@ -348,6 +348,7 @@ namespace hf {
         for (const LinkResponse &R : responses) machines[std::size_t(R.machine)].response[std::size_t(R.link)] = -1;
         responses.clear();
         responseArena.clear();
+        prepareResponses(*this);
         for (std::vector<LinkRun> &r : runs) r.assign(machines.size(), LinkRun{});
         const SoftParams soft = SoftParams::fromHertz(kContactHertz, kContactDamping, h);
         for (std::size_t ci = 0; ci < contacts.size(); ++ci) {

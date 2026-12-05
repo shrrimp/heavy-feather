@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cstddef>
+#include <vector>
 
 #include "math/Dense.hpp"
 #include "world/WorldImpl.hpp"
@@ -8,21 +9,34 @@ namespace hf {
 
     namespace {
 
-        // This sub-step's response of one machine link, made the first time a contact asks for it.
-        int responseFor(World::Impl &I, int mi, int link) {
+        // This sub-step's slot for one machine link's response, taken the first time a contact asks for it; `fresh`
+        // when it was taken now and is still to be worked out.
+        int responseSlot(World::Impl &I, int mi, int link, bool &fresh) {
             MachineData &md = I.machines[std::size_t(mi)];
             if (md.response.size() != md.m.art.links.size()) md.response.assign(md.m.art.links.size(), -1);
             int &at = md.response[std::size_t(link)];
-            if (at < 0) {
+            fresh = at < 0;
+            if (fresh) {
                 LinkResponse R;
                 R.machine = mi;
                 R.link = link;
                 R.off = I.responseArena.size();
                 I.responseArena.resize(R.off + 6 * std::size_t(md.m.dofs()));
-                md.m.linkResponse(link, I.responseArena.data() + R.off, R.held, R.unheld);
                 at = int(I.responses.size());
                 I.responses.push_back(R);
             }
+            return at;
+        }
+
+        void workOut(World::Impl &I, int at) {
+            LinkResponse &R = I.responses[std::size_t(at)];
+            I.machines[std::size_t(R.machine)].m.linkResponse(R.link, I.responseArena.data() + R.off, R.held, R.unheld);
+        }
+
+        int responseFor(World::Impl &I, int mi, int link) {
+            bool fresh = false;
+            const int at = responseSlot(I, mi, link, fresh);
+            if (fresh) workOut(I, at);
             return at;
         }
 
@@ -144,6 +158,43 @@ namespace hf {
         }
 
     } // namespace
+
+    // Every link this sub-step's contacts will ask for, worked out machine by machine side by side on the host's workers:
+    // a machine's links share its scratch, so each machine's go in turn. One missed here is worked out when asked for.
+    void prepareResponses(World::Impl &I) {
+        std::vector<int> &fresh = I.freshResponses;
+        fresh.clear();
+        for (const ContactData &c : I.contacts) {
+            if (c.machine >= 0 || !I.machineIsland[std::size_t(c.island)]) continue;
+            for (int gi : {c.ga, c.gb}) {
+                const Group &g = I.groups[std::size_t(gi)];
+                if (machineOf(g) < 0) continue;
+                bool taken = false;
+                const int at = responseSlot(I, g.machine, g.link, taken);
+                if (taken) fresh.push_back(at);
+            }
+        }
+        // Grouped by machine, each group's in the order they were taken.
+        std::sort(fresh.begin(), fresh.end(), [&](int a, int b) {
+            const int ma = I.responses[std::size_t(a)].machine, mb = I.responses[std::size_t(b)].machine;
+            return ma != mb ? ma < mb : a < b;
+        });
+        std::vector<int> &starts = I.freshStarts;
+        starts.clear();
+        for (std::size_t k = 0; k < fresh.size(); ++k)
+            if (k == 0 || I.responses[std::size_t(fresh[k])].machine != I.responses[std::size_t(fresh[k - 1])].machine)
+                starts.push_back(int(k));
+        starts.push_back(int(fresh.size()));
+        const auto machine = [&](std::size_t m) {
+            for (int k = starts[m]; k < starts[m + 1]; ++k) workOut(I, fresh[std::size_t(k)]);
+        };
+        const std::size_t machines = starts.size() - 1;
+        if (I.parallel && machines >= 2 && fresh.size() >= 4) {
+            I.parallel(machines, machine);
+            return;
+        }
+        for (std::size_t m = 0; m < machines; ++m) machine(m);
+    }
 
     void addMachineSides(World::Impl &I, ContactPrep &p, const ContactData &c) {
         const Group &a = I.groups[std::size_t(p.a)], &b = I.groups[std::size_t(p.b)];
