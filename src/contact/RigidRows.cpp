@@ -549,12 +549,12 @@ namespace hf {
             else if (sc.exactX[i] >= hi) sc.exactState[i] = RowState::AtHi;
             else sc.exactState[i] = RowState::Free;
         }
-        const double size = double(m) / double(kExactMaxRows), pass = size * size * size;
+        const double size = double(m) / double(kExactMaxRows), perPass = size * size * size;
         double &work = exactWork[std::size_t(island)];
-        const int passes = int(std::clamp((kExactBudget - work) / pass, 1.0, 64.0));
+        const int passes = int(std::clamp((kExactBudget - work) / perPass, 1.0, 64.0));
         const BoxLcpStats st = solveBoxLcp(sc.exactA, sc.exactB, sc.exactLo, sc.exactHi, int(m), sc.exactX, sc.exactState,
                                            sc.exactLcp, sc.exactFollow, passes);
-        work += (double(st.passes) + (st.fallback ? kExactBackstop : 0.0)) * pass;
+        work += (double(st.passes) + (st.fallback ? kExactBackstop : 0.0)) * perPass;
 
         for (std::size_t i = 0; i < m; ++i)
             if (!std::isfinite(sc.exactX[i])) sc.exactX[i] = sc.exactX0[i];
