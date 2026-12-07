@@ -423,8 +423,10 @@ namespace hf {
         std::vector<RigidRow> rigidRows; // island by island (rigidStart)
         std::vector<RigidTurn> rigidTurns;
         std::vector<int> rigidStart, slotOfGroup;
-        // Per island: a heavy body rests on a light one this step, and its contacts are solved exactly this sub-step.
+        // Per island: a heavy body rests on a light one this step, and its contacts are solved exactly this sub-step;
+        // and what its exact solves have cost this step, in passes of the largest size.
         std::vector<std::uint8_t> heavyIsland, exactIsland;
+        std::vector<double> exactWork;
         // An island's exact solve and its rope block, being solved: a thread's own, as islands solve side by side.
         struct SolveScratch {
             std::vector<double> ropeA, ropeB, ropeLo, ropeHi, ropeX, ropeV;
@@ -554,7 +556,7 @@ namespace hf {
         void relaxRigidIsland(int island);
         void exactVelocities(int island, bool relax);
         void exactPositions(int island);
-        void solveExact(bool pseudo);
+        void solveExact(int island, bool pseudo);
         void rigidVelocitiesOut(); // the sweeps' answers, back into the groups
         void rigidPositionsOut();
         void rigidRestitution();

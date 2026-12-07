@@ -144,3 +144,42 @@ TEST_CASE("a heavy box on debris is swept as it always was") {
     testing::phaseHook = nullptr;
     CHECK_FALSE(wentExact);
 }
+
+namespace {
+
+    double peakWork = 0.0;
+    void watchWork(World::Impl &I, int, FaultPhase phase) {
+        if (phase != FaultPhase::EndOfStep) return;
+        for (double w : I.exactWork) peakWork = std::max(peakWork, w);
+    }
+
+} // namespace
+
+TEST_CASE("a heavy pile kept stirred costs no more than its budget a step, and still stands") {
+    peakWork = 0.0;
+    testing::phaseHook = watchWork;
+    host::Host h;
+    std::vector<BodyId> loads;
+    for (int i = 0; i < 4; ++i) {
+        const double x = i * (2 * kPallet.x + 0.01);
+        h.addBox(Vec3{x, kPallet.y, 0}, Quat{}, kPallet, 25.0);
+        loads.push_back(h.addBox(Vec3{x, 2 * kPallet.y + kBag.y + 0.01, 0}, Quat{}, kBag, 450.0));
+    }
+    const double top = 2 * kPallet.y + 2 * kBag.y;
+    const BodyId walker = h.addBox(Vec3{-0.3, top + 0.15, 0}, Quat{}, Vec3{0.15, 0.15, 0.15}, 80.0);
+    std::vector<Vec3> from;
+    for (BodyId b : loads) from.push_back(h.world.position(b));
+    for (int i = 0; i < int(3.0 / kDt); ++i) {
+        const Vec3 v = h.world.velocity(walker);
+        h.world.applyForce(walker, Vec3{80.0 * (1.5 - v.x) / kDt, 0.0, 0.0}, h.world.centerOfMass(walker));
+        h.step(kDt);
+    }
+    testing::phaseHook = nullptr;
+    MESSAGE("peak exact work a step: " << peakWork);
+    CHECK(peakWork > 0.0);
+    CHECK(peakWork < 100.0);
+    for (std::size_t i = 0; i < loads.size(); ++i) {
+        CHECK(tilt(h.world, loads[i]) < 2.0);
+        CHECK(sideways(h.world, loads[i], from[i]) < 0.05);
+    }
+}

@@ -24,6 +24,11 @@ namespace hf {
         constexpr double kExactMinMass = 2.0; // kg
         // The dense solve costs the cube of its rows; bigger islands keep the sweep.
         constexpr int kExactMaxRows = 128;
+        // What an island's exact solves may cost a step, in passes of kExactMaxRows rows, about 2 ms: a pile the pivoting
+        // can't settle -- a player walking on it -- would otherwise take tens. Past it the island is swept until the next.
+        constexpr double kExactBudget = 64.0;
+        // The PGS backstop of a solve out of passes, in passes.
+        constexpr double kExactBackstop = 4.0;
         // Keeps a row that other rows already fully constrain from making the matrix singular.
         constexpr double kExactFloor = 1e-9;
 
@@ -256,6 +261,7 @@ namespace hf {
 
         heavyIsland.assign(std::size_t(islands), 0);
         exactIsland.assign(std::size_t(islands), 0);
+        exactWork.assign(std::size_t(islands), 0.0);
         const double g = length(settings.gravity);
         if (!(g > 0.0)) return;
         const Vec3 up = -settings.gravity / g;
@@ -316,7 +322,7 @@ namespace hf {
                     turn(solverBodies, r, t.lr1 * r.t1 + t.lr2 * r.t2 + t.ls * r.n);
                 }
             }
-            exactIsland[island] = heavyIsland[island] && rows <= kExactMaxRows;
+            exactIsland[island] = heavyIsland[island] && rows <= kExactMaxRows && exactWork[island] < kExactBudget;
         }
         impactStart[L] = int(impactRows.size());
     }
@@ -446,11 +452,11 @@ namespace hf {
             if (impact) iterations = std::max(iterations, settings.contactIterations);
             outer = std::min(kProximalOuter, std::max(1, iterations));
         }
-        solveExact(false);
+        solveExact(island, false);
         for (int o = 1; o < outer; ++o) {
             for (std::size_t k = 0; k < sc.exactRows.size(); ++k)
                 if (sc.exactRows[k].proximal) sc.exactRows[k].anchor = sc.exactX[k];
-            solveExact(false);
+            solveExact(island, false);
         }
 
         std::size_t e = 0;
@@ -491,7 +497,7 @@ namespace hf {
             sc.exactRows.push_back(n);
             sc.exactX.push_back(0.0);
         }
-        solveExact(true);
+        solveExact(island, true);
 
         std::size_t e = 0;
         for (int k = rigidStart[i]; k < rigidStart[i + 1]; ++k) {
@@ -501,7 +507,7 @@ namespace hf {
     }
 
     // The same regularised system a machine solves for its rows: w = (A + Γ) x + (J v - A x0 - target - Γ anchor).
-    void World::Impl::solveExact(bool pseudo) {
+    void World::Impl::solveExact(int island, bool pseudo) {
         SolveScratch &sc = scratch();
         const std::size_t m = sc.exactRows.size();
         if (m == 0) return;
@@ -543,7 +549,12 @@ namespace hf {
             else if (sc.exactX[i] >= hi) sc.exactState[i] = RowState::AtHi;
             else sc.exactState[i] = RowState::Free;
         }
-        solveBoxLcp(sc.exactA, sc.exactB, sc.exactLo, sc.exactHi, int(m), sc.exactX, sc.exactState, sc.exactLcp, sc.exactFollow);
+        const double size = double(m) / double(kExactMaxRows), pass = size * size * size;
+        double &work = exactWork[std::size_t(island)];
+        const int passes = int(std::clamp((kExactBudget - work) / pass, 1.0, 64.0));
+        const BoxLcpStats st = solveBoxLcp(sc.exactA, sc.exactB, sc.exactLo, sc.exactHi, int(m), sc.exactX, sc.exactState,
+                                           sc.exactLcp, sc.exactFollow, passes);
+        work += (double(st.passes) + (st.fallback ? kExactBackstop : 0.0)) * pass;
 
         for (std::size_t i = 0; i < m; ++i)
             if (!std::isfinite(sc.exactX[i])) sc.exactX[i] = sc.exactX0[i];
