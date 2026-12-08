@@ -140,6 +140,20 @@ namespace hf {
         regularise(A_, diag_, rows_, J_, dead_);
     }
 
+    namespace {
+
+        // A loop closed twice over cancels the second cut's rows to rounding noise, which nothing relative to them can
+        // tell from a joint: held, they lock it and push back at random. Released against what they were before they
+        // cancelled, eased so a dead point never flips.
+        double redundantRelease(double jacobi, double scale) {
+            constexpr double kReleased = 1e-10, kHeld = 1e-8, kRelease = 1e6;
+            if (!(scale > 0.0) || jacobi >= kHeld * scale) return 0.0;
+            const double t = std::clamp(std::log(kHeld * scale / jacobi) / std::log(kHeld / kReleased), 0.0, 1.0);
+            return t * kRelease * scale;
+        }
+
+    } // namespace
+
     // Every row gets a compliance, so A is positive definite and a redundant linkage resolves in the minimum-norm
     // sense instead of its rows fighting. No row is dropped and none can explode: an inconsistent loop yields at
     // its cut instead of locking or launching the light links.
@@ -204,6 +218,10 @@ namespace hf {
                 for (std::size_t a = 0; a < k; ++a)
                     for (std::size_t b = 0; b < k; ++b) A[(i + a) * m + (i + b)] += ce * V[a][e] * V[b][e];
             }
+            double scale = 0.0;
+            for (std::size_t a = 0; a < k; ++a) scale = std::max(scale, rows[i + a].scale);
+            const double released = redundantRelease(gmax, scale);
+            for (std::size_t a = 0; a < k; ++a) A[(i + a) * m + (i + a)] += released;
         }
 
         // Dead rows leave the system: unit diagonal, no coupling, and a zero right-hand side from the caller.

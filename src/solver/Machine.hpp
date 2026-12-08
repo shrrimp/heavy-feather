@@ -21,6 +21,9 @@ namespace hf {
         // by groupYield of the group's Jacobi scale. -1: no group.
         int group = -1;
         double groupYield = 0.0;
+        // What its two ends would give along it each on its own: a cut group whose Jacobi scale is rounding noise
+        // against it is one the tree already holds, and is released. 0: never released.
+        double scale = 0.0;
         // A friction row: bounded by ±ratio × the multiplier of row follows, whatever the solve finds it to be. Paired
         // with the next row, the two are bounded together, by a circle, wherever the sweeps take them.
         int follows = -1;

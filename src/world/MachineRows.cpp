@@ -211,12 +211,24 @@ namespace hf {
         const Vec3 pA = endPoint(r.A, r.linkA), pB = endPoint(r.B, r.linkB);
         const Quat qA = endFrame(r.A, r.linkA), qB = endFrame(r.B, r.linkB);
 
+        // What each end's link would give along a unit row on its own: the size a cut's rows have before the tree's
+        // shared motion cancels them.
+        const auto alone = [&](int link, bool turning) {
+            if (link < 0) return 0.0;
+            const Link &L = m.art.links[std::size_t(link)];
+            if (!turning) return 1.0 / std::max(L.mass, 1e-300);
+            const double trace = L.inertiaBody.col[0].x + L.inertiaBody.col[1].y + L.inertiaBody.col[2].z;
+            return 3.0 / std::max(trace, 1e-300);
+        };
+
         // One group per cut and row family, its pin rows and its axis rows, regularised as blocks.
         const auto add = [&](double C, std::uint64_t slot) -> double * {
             MachineRow row;
             const bool pinRow = slot < kPerp0 + 2;
             row.group = int((std::uint64_t(r.joint) << 1) | (pinRow ? 0u : 1u));
             row.groupYield = kGroupYield;
+            const bool turning = slot >= kAng0 && slot < kAng0 + 3;
+            row.scale = alone(r.linkA, turning) + alone(r.linkB, turning);
             if (position()) row.target = std::clamp(-(kJointBeta / h) * C, -kMaxPosBias, kMaxPosBias);
             return this->add(row, tagOf(j, r.joint, (position() ? std::uint64_t(kPosBase) : std::uint64_t(0)) + slot),
                              C);

@@ -36,6 +36,7 @@ set(HF_TEST_SOURCES
   MachineTests.cpp
   MassRatioTests.cpp
   MechanismTests.cpp
+  RedundantLoopTests.cpp
   MemoryTests.cpp
   RestingTests.cpp
   RopeTests.cpp
