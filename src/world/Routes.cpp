@@ -35,6 +35,7 @@ namespace hf {
         for (int k = 0; k < count; ++k) {
             RopeBendState &b = bends[std::size_t(k)];
             b.dir = Vec3{};
+            b.pull = b.p;
             if (!sheave(route[std::size_t(k)])) {
                 b.in = b.out = b.p;
                 b.touching = true;
@@ -71,6 +72,7 @@ namespace hf {
                 if (!closed && (k == 0 || k == count - 1)) {
                     b.in = b.out = k == 0 ? tangentPoint(nextIn(k), b.p, b.n, rp.radius, side, false)
                                           : tangentPoint(prevOut(k), b.p, b.n, rp.radius, side, true);
+                    b.pull = b.in;
                     b.touching = true;
                     continue;
                 }

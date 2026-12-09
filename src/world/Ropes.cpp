@@ -305,7 +305,7 @@ namespace hf {
                         blk = &ropeBlocks.back();
                         arena.resize(blk->off + 2 * std::size_t(blk->n), 0.0);
                     }
-                    m.art.addPointRow(g.link, b.p, b.dir, -1.0, arena.data() + blk->off);
+                    m.art.addPointRow(g.link, b.pull, b.dir, -1.0, arena.data() + blk->off);
                     continue;
                 }
                 // A group that doesn't move is only read: a kinematic one's motion counts, the ground's is nothing.
@@ -320,7 +320,7 @@ namespace hf {
                     end->write = moves(g);
                 }
                 end->lin -= b.dir;
-                end->ang -= cross(b.p - g.c, b.dir);
+                end->ang -= cross(b.pull - g.c, b.dir);
             }
             p.endCount = int(ropeEnds.size()) - p.endBegin;
             p.blockCount = int(ropeBlocks.size()) - p.blockBegin;

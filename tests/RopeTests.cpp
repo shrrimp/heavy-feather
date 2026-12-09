@@ -782,6 +782,70 @@ TEST_CASE("a winch raises a hinged boom by a rope at its tip: a spool held in th
     CHECK(weak.ropeLength(r2) > std::sqrt(8.0) + 0.1);
 }
 
+TEST_CASE("a winch wound tight inside one machine turns it nowhere: the drum pulls where the rope leaves it") {
+    // Weightless, and nothing but the machine: a frame with a drum at one end, a block on a slide along it, the winch
+    // winding the block against the slide's end at 1 MN. Its parts only pull on each other, so it keeps still. Pulled
+    // at the drum's centre instead, the drum and the block would be pulled along two lines the drum's radius apart: a
+    // couple of 1 MN × 0.2 m turning the frame by itself.
+    World w(weightless());
+    const BodyId frame = box(w, Vec3{0, 0, 0}, 100.0, Vec3{1.0, 0.2, 0.2});
+    const BodyId block = box(w, Vec3{0.5, 0, 0}, 10.0, Vec3{0.1, 0.1, 0.1});
+    JointDesc slide = jointAt(w, JointType::Slider, frame, block, Vec3{0.5, 0, 0}, Vec3{1, 0, 0});
+    slide.min = -0.3;
+    slide.max = 0.3;
+    w.addJoint(slide);
+    RopeDesc d = rigid(2.0);
+    d.spool = RopeSpool::Start;
+    d.speed = 1.0;
+    d.maxForce = 1.0e6;
+    RopePoint drum = on(w, frame, Vec3{-0.9, 0.0, 0});
+    drum.radius = 0.2;
+    drum.axis = kZ;
+    const RopeId r = rope(w, d, {drum, on(w, block, Vec3{0.5, 0, 0})});
+    w.setSpoolLever(r, -1.0);
+    run(w, 3.0);
+    CHECK_MESSAGE(w.ropeInfo(r).machine >= 0, "held in the machine's own solve");
+    CHECK_MESSAGE(std::fabs(w.ropeTension(r) / 1.0e6 - 1.0) < 1e-3,
+                  "stalled against the slide's end, it pulls with all it has");
+    const Vec3 along = conjugate(w.orientation(frame)) * (w.position(block) - w.position(frame));
+    CHECK_MESSAGE(std::fabs(along.x - 0.2) < 1e-3, "the block is at the slide's end, 0.3 m in");
+    CHECK_MESSAGE(length(w.angularVelocity(frame)) < 1e-6, "the frame doesn't turn");
+    CHECK_MESSAGE(length(w.velocity(frame)) < 1e-6, "nor move");
+    CHECK_MESSAGE(length(w.velocity(block)) < 1e-6, "nor does the block");
+}
+
+TEST_CASE("a winch on a hinged frame pulls a free block from where its rope leaves the drum") {
+    // Weightless: a frame hinged to the world at its centre, its drum 0.2 m below the hinge, the rope off the drum's
+    // top -- the hinge's own height -- to a free block level with it. The rope's line runs through the hinge, so
+    // however hard it pulls it turns the frame not at all. From the drum's centre it would, by 0.2 m × the pull.
+    World w(weightless());
+    const BodyId frame = box(w, Vec3{0, 0, 0}, 100.0, Vec3{0.5, 0.5, 0.2});
+    w.addJoint(jointAt(w, JointType::Hinge, BodyId{}, frame, Vec3{0, 0, 0}, kZ));
+    const BodyId block = box(w, Vec3{3, 0, 0}, 10.0, Vec3{0.1, 0.1, 0.1});
+    RopeDesc d = rigid(3.0);
+    d.spool = RopeSpool::Start;
+    d.speed = 1.0;
+    d.maxForce = 1.0e4;
+    RopePoint drum = on(w, frame, Vec3{0, -0.2, 0});
+    drum.radius = 0.2;
+    drum.axis = kZ;
+    drum.side = -1;
+    const RopeId r = rope(w, d, {drum, on(w, block, Vec3{3, 0, 0})});
+    w.setSpoolLever(r, -1.0);
+    double turned = 0.0;
+    for (int s = 0; s < 60; ++s) {
+        w.step(kDt);
+        turned = std::max(turned, length(w.angularVelocity(frame)));
+    }
+    RopeBend bends[2];
+    REQUIRE(w.ropePath(r, bends) == 2);
+    CHECK_MESSAGE(length(bends[0].out - Vec3{0, 0, 0}) < 1e-6,
+                  "the rope leaves the drum at its top, level with the hinge");
+    CHECK_MESSAGE(w.ropeInfo(r).machine < 0, "between the frame's machine and a free body");
+    CHECK_MESSAGE(w.velocity(block).x < -0.5, "the rope pulls the block in");
+    CHECK_MESSAGE(turned < 1e-9, "and the frame doesn't turn");
+}
+
 TEST_CASE("a rope between two links of one machine is held inside it: it keeps an elbow from opening") {
     World w;
     const BodyId upper = rodBetween(w, Vec3{0, 0, 0}, Vec3{2, 0, 0}, 20.0);

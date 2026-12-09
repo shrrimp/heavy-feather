@@ -105,6 +105,10 @@ namespace hf {
         Vec3 p{}, n{}; // world
         Vec3 in{}, out{};
         Vec3 dir{}; // how the span grows as the point moves: u_in - u_out
+        // Where the rope pulls its body: a sheave's centre, as it turns freely under the rope; a drum at an end,
+        // where the rope wound on it leaves it -- from the centre, the two ends' pulls would be a drum's radius
+        // apart, and turn whatever holds them both.
+        Vec3 pull{};
         double theta = 0.0;
         bool touching = true;
     };

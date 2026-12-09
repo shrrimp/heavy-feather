@@ -435,8 +435,8 @@ namespace hf {
                 if (!b.touching || b.dir == Vec3{}) continue;
                 const Group &g = I.groups[std::size_t(b.group)];
                 if (g.machine >= 0 && !g.frozen && &I.machines[std::size_t(g.machine)] == self)
-                    m.art.addPointRow(g.link, b.p, b.dir, -1.0, J.data());
-                else if (!position()) read -= dot(b.dir, g.v + cross(g.w, b.p - g.c));
+                    m.art.addPointRow(g.link, b.pull, b.dir, -1.0, J.data());
+                else if (!position()) read -= dot(b.dir, g.v + cross(g.w, b.pull - g.c));
             }
             MachineRow row;
             row.lo = 0.0;
