@@ -339,13 +339,14 @@ namespace hf {
     void Machine::holdRows(double *w) const {
         const std::size_t n = std::size_t(n_), k = freeIdx_.size();
         if (k == 0) return;
-        free_.resize(k);
+        thread_local std::vector<double> held; // as Articulation::solveMass's
+        held.resize(k);
         for (std::size_t p = 0; p < k; ++p) {
-            free_[p] = dot(J_.data() + std::size_t(freeIdx_[p]) * n, w, n);
+            held[p] = dot(J_.data() + std::size_t(freeIdx_[p]) * n, w, n);
         }
-        choleskySolve(Aff_.data(), int(k), int(k), free_.data());
+        choleskySolve(Aff_.data(), int(k), int(k), held.data());
         for (std::size_t p = 0; p < k; ++p) {
-            const double z = free_[p];
+            const double z = held[p];
             if (z == 0.0) continue;
             const double *Yp = Y_.data() + std::size_t(freeIdx_[p]) * n;
             for (std::size_t r = 0; r < n; ++r) w[r] -= z * Yp[r];

@@ -125,7 +125,7 @@ namespace hf {
         // the belt's speed twice. The carrier takes the push's moment about the axle, and the pull along the belt
         // turns the belt's link against the carrier. Three links of one machine: its rows are written over the
         // machine's whole velocity once, rather than swept a link at a time.
-        void addGripRows(World::Impl &I, ContactPrep &p, const ContactData &c) {
+        void addGripRows(World::Impl &I, ContactPrep &p, const ContactData &c, std::size_t &dense) {
             const BeltSlot &belt = I.belts[std::size_t(c.grip.belt)];
             const Group &guide = I.groups[std::size_t(p.b)], &carrier = I.groups[std::size_t(I.carrierGroup(belt))];
             Machine &m = I.machines[std::size_t(guide.machine)].m;
@@ -136,8 +136,8 @@ namespace hf {
             const bool onCarrier = carrier.machine == guide.machine && !carrier.frozen;
             const Vec3 along[3] = {c.n, p.t1, p.t2};
             p.denseMachine = guide.machine;
-            p.denseOff = I.responseArena.size();
-            I.responseArena.resize(p.denseOff + 6 * n, 0.0);
+            p.denseOff = dense;
+            dense += 6 * n;
             double *g = I.responseArena.data() + p.denseOff;
             Mobility k;
             for (int x = 0; x < 3; ++x) {
@@ -196,7 +196,14 @@ namespace hf {
         for (std::size_t m = 0; m < machines; ++m) machine(m);
     }
 
-    void addMachineSides(World::Impl &I, ContactPrep &p, const ContactData &c) {
+    std::size_t gripColumns(const World::Impl &I, const ContactData &c) {
+        if (c.grip.belt < 0) return 0;
+        const Group &a = I.groups[std::size_t(c.ga)], &b = I.groups[std::size_t(c.gb)];
+        if (machineOf(a) == b.machine || b.machine < 0) return 0;
+        return 6 * std::size_t(I.machines[std::size_t(b.machine)].m.dofs());
+    }
+
+    void addMachineSides(World::Impl &I, ContactPrep &p, const ContactData &c, std::size_t &dense) {
         const Group &a = I.groups[std::size_t(p.a)], &b = I.groups[std::size_t(p.b)];
         if (machineOf(a) >= 0) {
             MachineSide &s = linkSide(I, p, a.machine, a.link);
@@ -204,7 +211,7 @@ namespace hf {
         }
         // A belt touching its own machine has no cross terms with its dense rows: there it is an ordinary contact.
         if (c.grip.belt >= 0 && machineOf(a) != b.machine) {
-            addGripRows(I, p, c);
+            addGripRows(I, p, c, dense);
         } else if (machineOf(b) >= 0) {
             MachineSide &s = linkSide(I, p, b.machine, b.link);
             wrenchesAt(p, c, b.c + p.r2 - I.machines[std::size_t(b.machine)].m.art.O, 1.0, s.psi);

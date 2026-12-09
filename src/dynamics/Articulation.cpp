@@ -326,30 +326,35 @@ namespace hf {
     // ABA with no velocity and no gravity: the inward pass gathers what each subtree can't absorb, the outward pass
     // turns it into joint accelerations, which are M⁻¹ x.
     void Articulation::solveMass(double *x) const {
+        // A contact's rows solve through one machine from several threads at once (prepareContacts): scratch of each
+        // thread's own.
+        thread_local std::vector<Force> bias;
+        thread_local std::vector<Motion> acc;
+        thread_local std::vector<double> us;
         const std::size_t n = links.size();
-        bias_.assign(n, Force{});
-        acc_.resize(n);
-        u_.resize(std::size_t(ndof_));
+        bias.assign(n, Force{});
+        acc.resize(n);
+        us.resize(std::size_t(ndof_));
         for (std::size_t i = n; i-- > 0;) {
             const Link &L = links[i];
             const Factor &F = factor_[i];
-            double *u = u_.data() + L.dof0;
-            for (int a = 0; a < L.ndof; ++a) u[a] = x[L.dof0 + a] - dot(L.S[a], bias_[i]);
+            double *u = us.data() + L.dof0;
+            for (int a = 0; a < L.ndof; ++a) u[a] = x[L.dof0 + a] - dot(L.S[a], bias[i]);
             if (L.parent < 0) continue;
-            Force passed = bias_[i];
+            Force passed = bias[i];
             for (int a = 0; a < L.ndof; ++a) {
                 double du = 0.0;
                 for (int b = 0; b < L.ndof; ++b) du += F.Dinv[a][b] * u[b];
                 passed += du * F.U[a];
             }
-            bias_[std::size_t(L.parent)] += passed;
+            bias[std::size_t(L.parent)] += passed;
         }
         for (std::size_t i = 0; i < n; ++i) {
             const Link &L = links[i];
             const Factor &F = factor_[i];
-            const Motion ap = L.parent >= 0 ? acc_[std::size_t(L.parent)] : Motion{};
+            const Motion ap = L.parent >= 0 ? acc[std::size_t(L.parent)] : Motion{};
             double r[6];
-            for (int a = 0; a < L.ndof; ++a) r[a] = u_[std::size_t(L.dof0 + a)] - dot(ap, F.U[a]);
+            for (int a = 0; a < L.ndof; ++a) r[a] = us[std::size_t(L.dof0 + a)] - dot(ap, F.U[a]);
             Motion ai = ap;
             for (int a = 0; a < L.ndof; ++a) {
                 double qdd = 0.0;
@@ -357,7 +362,7 @@ namespace hf {
                 x[L.dof0 + a] = qdd;
                 ai += qdd * L.S[a];
             }
-            acc_[i] = ai;
+            acc[i] = ai;
         }
     }
 

@@ -300,7 +300,10 @@ namespace hf {
     // MachineSides.cpp: a contact's machine sides. The rows are n, t1, t2 and then the turn rows r1, r2, s; velocities
     // add into v, impulses come in l. pseudo picks the position pass's pseudo-velocity over the velocity. Anything
     // that reads or writes a machine's velocity directly must flush the runs first.
-    void addMachineSides(World::Impl &I, ContactPrep &p, const ContactData &c);
+    // A belt's grip on its guide is written over the guide's machine's whole velocity: 6 × its dofs doubles in the
+    // response arena, taken at `dense`, which moves past them. gripColumns is how many a contact will take there.
+    std::size_t gripColumns(const World::Impl &I, const ContactData &c);
+    void addMachineSides(World::Impl &I, ContactPrep &p, const ContactData &c, std::size_t &dense);
     void prepareResponses(World::Impl &I);
     void machineVelocity(World::Impl &I, const ContactPrep &p, bool pseudo, int rows, double *v);
     void machineImpulse(World::Impl &I, const ContactPrep &p, bool pseudo, int rows, const double *l);
@@ -347,6 +350,9 @@ namespace hf {
         std::vector<LinkResponse> responses;
         std::vector<double> responseArena;
         std::vector<int> freshResponses, freshStarts; // this sub-step's, by machine, worked out side by side (prepareResponses)
+        // prepareContacts: each machine-island contact's slot in prep, and in the response arena.
+        std::vector<int> prepContact;
+        std::vector<std::size_t> prepDense;
         std::vector<LinkRun> runs[2]; // per machine: on its velocity, and on its pseudo-velocity
         std::vector<WarmStart> warm;  // sorted by key
         // Contacts between bodies that are all asleep or static, kept from step to step with their impulses, so the

@@ -125,7 +125,7 @@ namespace hf {
         bool dense_ = true;
         static constexpr int kMidpointPasses = 3;
         std::vector<double> M_, L_, diagM_, C_, qdotFree_, qdotMid_, pqdot_, pqdotKept_;
-        mutable std::vector<double> tmp_, free_;
+        mutable std::vector<double> tmp_;
 
         std::vector<MachineRow> rows_;
         std::vector<double> J_, Y_, A_, diag_, b_, lo_, hi_, lambda_;
