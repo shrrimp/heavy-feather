@@ -341,7 +341,6 @@ namespace hf {
         std::vector<int> ropeStart;
         std::vector<std::size_t> ropeBlockStart; // per island, into ropeS: its ropes' couplings, n × n
         std::vector<double> ropeS;
-        std::vector<RopeBendState> ropeScratch;
         std::vector<RopeId> brokenRopes; // the last step's
         std::vector<BeltId> brokenBelts;
         std::vector<double> arena;

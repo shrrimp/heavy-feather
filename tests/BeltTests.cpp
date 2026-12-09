@@ -1,6 +1,8 @@
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <numbers>
+#include <thread>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -98,6 +100,50 @@ TEST_CASE("a chain carries a motor's turn to a larger sprocket at the ratio of t
     CHECK_MESSAGE(std::fabs(large / small - 12.0 / 30.0) < 1e-6, "30 teeth turn 12 for every 30 of the small");
     CHECK_MESSAGE(std::fabs(c.w.beltSpeed(c.chain) - c.small.radius * small) < 1e-6, "the chain runs at its rim");
     CHECK(c.w.beltInfo(c.chain).machine >= 0);
+}
+
+TEST_CASE("chains solved side by side on the host's threads move exactly as they do one after another") {
+    // Each chain its own machine and island; their rows lay the chain round its sprockets at once.
+    struct Chain {
+        Guide small, large;
+        BeltId belt;
+    };
+    const auto build = [](World &w) {
+        std::vector<Chain> chains;
+        for (int k = 0; k < 6; ++k) {
+            const Vec3 at{0.0, 3.0 * k, 0.0};
+            Chain c;
+            c.small = guideAt(w, JointType::Motor, at, pitchRadius(12));
+            c.large = guideAt(w, JointType::Hinge, at + Vec3{1, 0, 0}, pitchRadius(30));
+            BeltDesc d;
+            d.length = 3.0;
+            d.mass = 2.0;
+            d.pitch = kPitch;
+            const BeltGuide loop[] = {meshing(c.small), meshing(c.large)};
+            c.belt = w.addBelt(d, loop);
+            drive(w, c.small.joint, 2.0 + k, 1000.0);
+            chains.push_back(c);
+        }
+        return chains;
+    };
+    World serial, threaded;
+    const std::vector<Chain> a = build(serial), b = build(threaded);
+    threaded.setParallel([](std::size_t n, const std::function<void(std::size_t)> &f) {
+        std::vector<std::thread> helpers;
+        for (std::size_t i = 1; i < n; ++i) helpers.emplace_back(f, i);
+        if (n > 0) f(0);
+        for (std::thread &t : helpers) t.join();
+    });
+    bool same = true;
+    for (int s = 0; s < 240; ++s) {
+        serial.step(kDt);
+        threaded.step(kDt);
+        for (std::size_t k = 0; k < a.size(); ++k)
+            same = same && serial.jointPosition(a[k].small.joint) == threaded.jointPosition(b[k].small.joint) &&
+                   serial.jointPosition(a[k].large.joint) == threaded.jointPosition(b[k].large.joint) &&
+                   serial.beltPosition(a[k].belt) == threaded.beltPosition(b[k].belt);
+    }
+    CHECK_MESSAGE(same, "every joint and chain to the last bit, every step");
 }
 
 TEST_CASE("a chain carries the torque back: a braked large sprocket loads the small one by the same ratio") {

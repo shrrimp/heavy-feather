@@ -265,8 +265,10 @@ namespace hf {
     // The span of a route with md's links where the line search tried them: the rest stay where they are.
     double World::Impl::spanIn(const std::vector<RopePoint> &route, const std::vector<RopeBendState> &bends,
                                bool closed, const MachineData &md) {
-        ropeScratch = bends;
-        for (RopeBendState &b : ropeScratch) {
+        // Machines with ropes or belts build their rows side by side: the bends are each thread's to move.
+        thread_local std::vector<RopeBendState> moved;
+        moved = bends;
+        for (RopeBendState &b : moved) {
             const Group &g = groups[std::size_t(b.group)];
             const bool link = g.machine >= 0 && &machines[std::size_t(g.machine)] == &md;
             const Vec3 c = link ? md.m.art.links[std::size_t(g.link)].c : g.c;
@@ -274,7 +276,7 @@ namespace hf {
             b.p = c + q * b.local;
             b.n = normalize(q * b.axis);
         }
-        return laySpan(route, ropeScratch, false, closed);
+        return laySpan(route, moved, false, closed);
     }
 
     // Each sub-step, after the springs: the rows of the ropes no one machine holds, warm from the last sub-step's
