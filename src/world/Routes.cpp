@@ -40,7 +40,10 @@ namespace hf {
                 b.in = b.out = b.p;
                 b.touching = true;
             } else if (first) {
+                // Laid as new: every sheave taken to touch, as a route made now has them, its neighbours' tangents
+                // found from that.
                 b.in = b.out = b.p;
+                b.touching = true;
             }
         }
         // The nearest touching point before k and after it; round the loop when it is closed.

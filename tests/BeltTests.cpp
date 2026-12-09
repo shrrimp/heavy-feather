@@ -326,6 +326,55 @@ TEST_CASE("an island put back puts its belt back where the step found it") {
     CHECK_MESSAGE(c.w.beltSpeed(c.chain) > 0.0, "and it runs on");
 }
 
+TEST_CASE("a chain whose wrap round its sprockets went wrong lays itself again, and carries the drive on") {
+    // Running, then each sprocket's wrap set a turn off -- as a lay followed from a pose gone wrong leaves it -- so
+    // neither reads as wrapped. A loop round two sprockets wraps both, under a whole turn each: it is laid again from
+    // where they are, and the 12-tooth driven at -3 rad/s turns the 30-tooth at -3 × 12/30 = -1.2 rad/s.
+    ChainDrive c(JointType::Motor, JointType::Hinge);
+    drive(c.w, c.small.joint, 3.0, 1000.0);
+    run(c.w, 0.5);
+    testing::phaseHook = [](World::Impl &I, int, FaultPhase phase) {
+        if (phase != FaultPhase::EndOfStep) return;
+        for (BeltSlot &b : I.belts)
+            for (RopeBendState &bend : b.bends) bend.theta -= 2.0 * kPi;
+    };
+    c.w.step(kDt);
+    testing::phaseHook = nullptr;
+    drive(c.w, c.small.joint, -3.0, 1000.0);
+    run(c.w, 1.0);
+    RopeBend path[2];
+    REQUIRE(c.w.beltPath(c.chain, path) == 2);
+    CHECK_MESSAGE((path[0].touching && path[1].touching), "it wraps both sprockets again");
+    CHECK_MESSAGE(std::fabs(c.w.angularVelocity(c.large.body).z / -1.2 - 1.0) < 1e-2,
+                  "and turns the large one back with the small");
+}
+
+TEST_CASE("a chain followed a whole turn round its sprockets too many is laid again: its span is the loop's") {
+    // Each sprocket's wrap set a whole turn on: both still wrapped, but by more than a turn, which no loop round two
+    // can be. Laid again, the span is the open belt's: 2 √(d² - (r₂ - r₁)²) + π (r₁ + r₂) + 2 (r₂ - r₁) asin((r₂ - r₁)
+    // / d), not 2π (r₁ + r₂) more.
+    ChainDrive c(JointType::Motor, JointType::Hinge);
+    drive(c.w, c.small.joint, 3.0, 1000.0);
+    run(c.w, 0.5);
+    static double span = 0.0;
+    testing::phaseHook = [](World::Impl &I, int, FaultPhase phase) {
+        if (phase != FaultPhase::EndOfStep) return;
+        for (BeltSlot &b : I.belts)
+            for (RopeBendState &bend : b.bends) bend.theta += 2.0 * kPi;
+    };
+    c.w.step(kDt);
+    testing::phaseHook = [](World::Impl &I, int, FaultPhase phase) {
+        if (phase == FaultPhase::EndOfStep)
+            for (const BeltSlot &b : I.belts)
+                if (b.alive) span = b.span;
+    };
+    c.w.step(kDt);
+    testing::phaseHook = nullptr;
+    const double r1 = pitchRadius(12), r2 = pitchRadius(30), d = 1.0, k = r2 - r1;
+    const double loop = 2.0 * std::sqrt(d * d - k * k) + kPi * (r1 + r2) + 2.0 * k * std::asin(k / d);
+    CHECK(std::fabs(span - loop) < 1e-6);
+}
+
 TEST_CASE("a chain on a frame that tumbles keeps its ratio on the frame") {
     WorldSettings s;
     s.gravity = Vec3{};

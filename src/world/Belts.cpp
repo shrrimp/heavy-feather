@@ -196,6 +196,17 @@ namespace hf {
             bend.n = normalize(g.q * bend.axis);
         }
         b.span = laySpan(b.route, b.bends, !b.placed, true);
+        // A loop no belt can lie in -- fewer than two of its guides wrapped, or one wrapped a whole turn -- was
+        // followed on from a lay gone wrong, a guide flung round: laid again from its guides as they are now.
+        if (b.placed) {
+            int wrapped = 0;
+            bool whole = false;
+            for (const RopeBendState &bend : b.bends) {
+                wrapped += bend.touching ? 1 : 0;
+                whole = whole || bend.theta >= 2.0 * kPi;
+            }
+            if (wrapped < 2 || whole) b.span = laySpan(b.route, b.bends, true, true);
+        }
         b.placed = true;
     }
 
