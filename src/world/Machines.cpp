@@ -416,9 +416,6 @@ namespace hf {
         }
         std::sort(carriedRows.begin(), carriedRows.end(),
                   [](const auto &x, const auto &y) { return x.first < y.first; });
-        // The links' responses name machines by index, and the machines that stay keep their indices into them.
-        for (const LinkResponse &R : responses) machines[std::size_t(R.machine)].response[std::size_t(R.link)] = -1;
-        responses.clear();
 
         // The machines that stay close up, in order.
         std::vector<int> newIndex(machines.size(), -1);

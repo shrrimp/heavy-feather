@@ -2,6 +2,7 @@
 #include <cstring>
 #include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -98,5 +99,28 @@ TEST_CASE("no scene blows up") {
         CHECK_MESSAGE(finite, "every pose and velocity stays a number");
         CHECK_MESSAGE(farthest < 200.0, "nothing is flung away");
         CHECK_MESSAGE(worstSpeed < 50.0, "nothing moves faster than anything in the scene could make it");
+    }
+}
+
+TEST_CASE("every scene on the host's threads is the scene stepped one island after another, bit for bit") {
+    for (const Case &c : cases()) {
+        CAPTURE(std::string(c.name));
+        Scene a = c.build(), b = c.build();
+        b.host->world.setParallel([](std::size_t n, const std::function<void(std::size_t)> &f) {
+            std::vector<std::thread> helpers;
+            for (std::size_t i = 1; i < n; ++i) helpers.emplace_back(f, i);
+            if (n > 0) f(0);
+            for (std::thread &t : helpers) t.join();
+        });
+        bool same = true;
+        int firstDiff = -1;
+        for (int i = 0; i < 45 * kSteps && same; ++i) {
+            a.step(i, kDt);
+            b.step(i, kDt);
+            same = sameBits(state(*a.host), state(*b.host));
+            if (!same) firstDiff = i;
+        }
+        CAPTURE(firstDiff);
+        CHECK_MESSAGE(same, "the threads change nothing");
     }
 }

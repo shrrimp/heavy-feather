@@ -103,50 +103,52 @@ namespace hf {
 
     namespace {
 
-        double velocityOf(const World::Impl &I, const RopePrep &p, bool pseudo) {
+        double velocityOf(const World::Impl &I, const IslandRows &rows, const RopePrep &p, bool pseudo) {
             double v = 0.0;
             for (int e = p.endBegin; e < p.endBegin + p.endCount; ++e) {
-                const RopeEnd &end = I.ropeEnds[std::size_t(e)];
+                const RopeEnd &end = rows.ropeEnds[std::size_t(e)];
                 const Group &g = I.groups[std::size_t(end.group)];
                 v += pseudo ? dot(end.lin, g.pv) + dot(end.ang, g.pw) : dot(end.lin, g.v) + dot(end.ang, g.w);
             }
             for (int k = p.blockBegin; k < p.blockBegin + p.blockCount; ++k) {
-                const ContactBlock &blk = I.ropeBlocks[std::size_t(k)];
-                const Machine &m = I.machines[std::size_t(blk.machine)].m;
-                v += dot(I.arena.data() + blk.off, pseudo ? m.pseudo().data() : m.art.qdot.data(), std::size_t(blk.n));
+                const ContactBlock &blk = rows.ropeBlocks[std::size_t(k)];
+                const MachineData &md = I.machines[std::size_t(blk.machine)];
+                const Machine &m = md.m;
+                v += dot(md.arena.data() + blk.off, pseudo ? m.pseudo().data() : m.art.qdot.data(), std::size_t(blk.n));
             }
             return v;
         }
 
-        void applyRope(World::Impl &I, const RopePrep &p, double dl, bool pseudo) {
+        void applyRope(World::Impl &I, const IslandRows &rows, const RopePrep &p, double dl, bool pseudo) {
             if (dl == 0.0) return;
             for (int e = p.endBegin; e < p.endBegin + p.endCount; ++e) {
-                const RopeEnd &end = I.ropeEnds[std::size_t(e)];
+                const RopeEnd &end = rows.ropeEnds[std::size_t(e)];
                 if (!end.write) continue;
                 Group &g = I.groups[std::size_t(end.group)];
                 (pseudo ? g.pv : g.v) += dl * end.imLin;
                 (pseudo ? g.pw : g.w) += dl * end.imAng;
             }
             for (int k = p.blockBegin; k < p.blockBegin + p.blockCount; ++k) {
-                const ContactBlock &blk = I.ropeBlocks[std::size_t(k)];
-                I.machines[std::size_t(blk.machine)].m.applyContact(I.arena.data() + blk.off + std::size_t(blk.n), dl,
-                                                                    pseudo);
+                const ContactBlock &blk = rows.ropeBlocks[std::size_t(k)];
+                MachineData &md = I.machines[std::size_t(blk.machine)];
+                md.m.applyContact(md.arena.data() + blk.off + std::size_t(blk.n), dl, pseudo);
             }
         }
 
         // How an impulse on rope b moves rope a's row: through the groups and machines they share.
-        double coupling(const World::Impl &I, const RopePrep &a, const RopePrep &b) {
+        double coupling(const World::Impl &I, const IslandRows &rows, const RopePrep &a, const RopePrep &b) {
             double s = 0.0;
             for (int i = a.endBegin; i < a.endBegin + a.endCount; ++i)
                 for (int j = b.endBegin; j < b.endBegin + b.endCount; ++j) {
-                    const RopeEnd &x = I.ropeEnds[std::size_t(i)], &y = I.ropeEnds[std::size_t(j)];
+                    const RopeEnd &x = rows.ropeEnds[std::size_t(i)], &y = rows.ropeEnds[std::size_t(j)];
                     if (x.group == y.group && y.write) s += dot(x.lin, y.imLin) + dot(x.ang, y.imAng);
                 }
             for (int i = a.blockBegin; i < a.blockBegin + a.blockCount; ++i)
                 for (int j = b.blockBegin; j < b.blockBegin + b.blockCount; ++j) {
-                    const ContactBlock &x = I.ropeBlocks[std::size_t(i)], &y = I.ropeBlocks[std::size_t(j)];
-                    if (x.machine == y.machine)
-                        s += dot(I.arena.data() + x.off, I.arena.data() + y.off + std::size_t(y.n), std::size_t(x.n));
+                    const ContactBlock &x = rows.ropeBlocks[std::size_t(i)], &y = rows.ropeBlocks[std::size_t(j)];
+                    if (x.machine != y.machine) continue;
+                    const std::vector<double> &arena = I.machines[std::size_t(x.machine)].arena;
+                    s += dot(arena.data() + x.off, arena.data() + y.off + std::size_t(y.n), std::size_t(x.n));
                 }
             return s;
         }
@@ -258,8 +260,8 @@ namespace hf {
     }
 
     // Each sub-step, before anything is solved: every stepped rope as it lies.
-    void World::Impl::measureRopes() {
-        for (int ri : steppedRopes) layRope(ropes[std::size_t(ri)]);
+    void World::Impl::measureRopes(std::size_t island) {
+        for (int k : ropesByIsland.of(island)) layRope(ropes[std::size_t(steppedRopes[std::size_t(k)])]);
     }
 
     // The span of a route with md's links where the line search tried them: the rest stay where they are.
@@ -279,18 +281,22 @@ namespace hf {
         return laySpan(route, moved, false, closed);
     }
 
-    // Each sub-step, after the springs: the rows of the ropes no one machine holds, warm from the last sub-step's
-    // tension, island by island.
-    void World::Impl::prepareRopes() {
+    // Each sub-step, after the springs: the rows of the island's ropes no one machine holds, warm from the last
+    // sub-step's tension.
+    void World::Impl::prepareRopes(std::size_t island) {
+        IslandRows &rows = islandRows[island];
+        Slice<RopePrep> &ropePreps = rows.ropes;
+        Slice<RopeEnd> &ropeEnds = rows.ropeEnds;
+        Slice<ContactBlock> &ropeBlocks = rows.ropeBlocks;
         ropePreps.clear();
         ropeEnds.clear();
         ropeBlocks.clear();
-        for (int ri : steppedRopes) {
+        for (int at : ropesByIsland.of(island)) {
+            const int ri = steppedRopes[std::size_t(at)];
             RopeSlot &r = ropes[std::size_t(ri)];
             if (r.machine != -1) continue;
             RopePrep p;
             p.rope = ri;
-            p.island = r.island;
             p.endBegin = int(ropeEnds.size());
             p.blockBegin = int(ropeBlocks.size());
             for (const RopeBendState &b : r.bends) {
@@ -301,13 +307,13 @@ namespace hf {
                     ContactBlock *blk = nullptr;
                     for (int k = p.blockBegin; k < int(ropeBlocks.size()); ++k)
                         if (ropeBlocks[std::size_t(k)].machine == mi) blk = &ropeBlocks[std::size_t(k)];
-                    Machine &m = machines[std::size_t(mi)].m;
+                    MachineData &md = machines[std::size_t(mi)];
                     if (!blk) {
-                        ropeBlocks.push_back({mi, arena.size(), m.dofs()});
+                        ropeBlocks.push_back({mi, md.arena.size(), md.m.dofs()});
                         blk = &ropeBlocks.back();
-                        arena.resize(blk->off + 2 * std::size_t(blk->n), 0.0);
+                        md.arena.resize(blk->off + 2 * std::size_t(blk->n), 0.0);
                     }
-                    m.art.addPointRow(g.link, b.pull, b.dir, -1.0, arena.data() + blk->off);
+                    md.m.art.addPointRow(g.link, b.pull, b.dir, -1.0, md.arena.data() + blk->off);
                     continue;
                 }
                 // A group that doesn't move is only read: a kinematic one's motion counts, the ground's is nothing.
@@ -334,10 +340,11 @@ namespace hf {
                 end.imAng = g.invInertiaWorld() * end.ang;
                 p.k += dot(end.lin, end.imLin) + dot(end.ang, end.imAng);
             }
-            for (int k = p.blockBegin; k < p.blockBegin + p.blockCount; ++k) {
-                const ContactBlock &blk = ropeBlocks[std::size_t(k)];
-                double *g = arena.data() + blk.off, *w = g + blk.n;
-                const double unheld = machines[std::size_t(blk.machine)].m.mobility(g, w);
+            for (int b = p.blockBegin; b < p.blockBegin + p.blockCount; ++b) {
+                const ContactBlock &blk = ropeBlocks[std::size_t(b)];
+                MachineData &md = machines[std::size_t(blk.machine)];
+                double *g = md.arena.data() + blk.off, *w = g + blk.n;
+                const double unheld = md.m.mobility(g, w);
                 p.k += std::max(dot(g, w, std::size_t(blk.n)), kLockedMobility * unheld);
             }
             ropeSlackRow(r, p.k, h, p.gamma, p.target);
@@ -350,61 +357,43 @@ namespace hf {
             p.hi = r.cap * h;
             p.posTarget = positionTarget(r, h);
             p.lambda = std::clamp(r.force * h, 0.0, p.hi);
-            applyRope(*this, p, p.lambda, false);
+            applyRope(*this, rows, p, p.lambda, false);
             ropePreps.push_back(p);
         }
 
-        // Island by island, and each island's block of couplings, made once a sub-step.
-        const std::size_t L = std::size_t(islands);
-        ropeStart.assign(L + 1, 0);
-        for (const RopePrep &p : ropePreps) ++ropeStart[std::size_t(p.island) + 1];
-        for (std::size_t i = 1; i <= L; ++i) ropeStart[i] += ropeStart[i - 1];
-        ropeSorted.resize(ropePreps.size());
-        heads.assign(ropeStart.begin(), ropeStart.end() - 1);
-        for (const RopePrep &p : ropePreps) ropeSorted[std::size_t(heads[std::size_t(p.island)]++)] = p;
-        ropePreps.swap(ropeSorted);
-        ropeBlockStart.assign(L + 1, 0);
-        for (std::size_t i = 0; i < L; ++i) {
-            const std::size_t n = std::size_t(ropeStart[i + 1] - ropeStart[i]);
-            ropeBlockStart[i + 1] = ropeBlockStart[i] + (n > 1 ? n * n : 0);
-        }
-        ropeS.resize(ropeBlockStart[L]);
-        for (std::size_t i = 0; i < L; ++i) {
-            const int b = ropeStart[i], n = ropeStart[i + 1] - b;
-            if (n < 2) continue;
-            double *S = ropeS.data() + ropeBlockStart[i];
-            for (int x = 0; x < n; ++x)
-                for (int y = 0; y < n; ++y)
-                    S[x * n + y] = x == y
-                                       ? ropePreps[std::size_t(b + x)].k
-                                       : coupling(*this, ropePreps[std::size_t(b + x)], ropePreps[std::size_t(b + y)]);
-        }
+        // The island's block of couplings, made once a sub-step.
+        const std::size_t n = ropePreps.size();
+        rows.ropeS.resize(n > 1 ? n * n : 0);
+        if (n < 2) return;
+        for (std::size_t x = 0; x < n; ++x)
+            for (std::size_t y = 0; y < n; ++y)
+                rows.ropeS[x * n + y] = x == y ? ropePreps[x].k : coupling(*this, rows, ropePreps[x], ropePreps[y]);
     }
 
     // One sweep of an island's swept ropes, on the velocity or on the position pass's pseudo-velocity. One rope is a
     // row; several are one block, solved exactly given what everything else in the island is doing.
-    void World::Impl::sweepRopes(int island, bool pseudo) {
+    void World::Impl::sweepRopes(IslandRows &rows, bool pseudo) {
         SolveScratch &sc = scratch();
-        if (ropeStart.empty()) return;
-        const int begin = ropeStart[std::size_t(island)], n = ropeStart[std::size_t(island) + 1] - begin;
+        Slice<RopePrep> &ropePreps = rows.ropes;
+        const int begin = 0, n = int(ropePreps.size());
         if (n == 0) return;
         // The position pass pulls back a stretched rigid rope; a stretchy one's spring does that itself.
         const auto rigid = [&](const RopePrep &p) { return !std::isfinite(ropes[std::size_t(p.rope)].desc.stiffness); };
         if (n == 1) {
             RopePrep &p = ropePreps[std::size_t(begin)];
             if (pseudo && !rigid(p)) return;
-            const double v = velocityOf(*this, p, pseudo);
+            const double v = velocityOf(*this, rows, p, pseudo);
             double &l = pseudo ? p.pseudo : p.lambda;
             const double nl = pseudo ? std::max(0.0, l + (p.posTarget - v) / (p.k + p.gamma))
                                      : std::clamp(l + (p.target - v - p.gamma * l) / (p.k + p.gamma), 0.0, p.hi);
             const double dl = nl - l;
             l = nl;
-            applyRope(*this, p, dl, pseudo);
+            applyRope(*this, rows, p, dl, pseudo);
             return;
         }
 
         // w = (S + Γ) x + (v - S λ - target): free rows meet their target, rows at 0 open, rows at their cap pull it.
-        const double *S = ropeS.data() + ropeBlockStart[std::size_t(island)];
+        const double *S = rows.ropeS.data();
         const std::size_t m = std::size_t(n);
         sc.ropeA.assign(S, S + m * m);
         sc.ropeB.resize(m);
@@ -413,7 +402,8 @@ namespace hf {
         sc.ropeX.resize(m);
         sc.ropeV.resize(m);
         sc.ropeState.resize(m);
-        for (std::size_t i = 0; i < m; ++i) sc.ropeV[i] = velocityOf(*this, ropePreps[std::size_t(begin) + i], pseudo);
+        for (std::size_t i = 0; i < m; ++i)
+            sc.ropeV[i] = velocityOf(*this, rows, ropePreps[std::size_t(begin) + i], pseudo);
         for (std::size_t i = 0; i < m; ++i) {
             const RopePrep &p = ropePreps[std::size_t(begin) + i];
             const double l = pseudo ? p.pseudo : p.lambda;
@@ -436,7 +426,7 @@ namespace hf {
             const double nl = std::isfinite(sc.ropeX[i]) ? sc.ropeX[i] : l;
             const double dl = nl - l;
             l = nl;
-            applyRope(*this, p, dl, pseudo);
+            applyRope(*this, rows, p, dl, pseudo);
         }
     }
 
@@ -452,10 +442,10 @@ namespace hf {
     // Each sub-step, its velocities solved: every stepped rope's tension, and what its spools did. A spool at its cap
     // is slipping: it pays out what the load takes, measured once the rope has moved. One that reaches the end of its
     // stock stops there: wound in, its brake holds; paid out, the rope is tied to the drum.
-    void World::Impl::afterRopes() {
-        for (const RopePrep &p : ropePreps) ropes[std::size_t(p.rope)].force = p.lambda / h;
-        for (int ri : steppedRopes) {
-            RopeSlot &r = ropes[std::size_t(ri)];
+    void World::Impl::afterRopes(std::size_t island) {
+        for (const RopePrep &p : islandRows[island].ropes) ropes[std::size_t(p.rope)].force = p.lambda / h;
+        for (int k : ropesByIsland.of(island)) {
+            RopeSlot &r = ropes[std::size_t(steppedRopes[std::size_t(k)])];
             r.peak = std::max(r.peak, r.force);
             const RopeDesc &d = r.desc;
             if (!spools(d)) continue;

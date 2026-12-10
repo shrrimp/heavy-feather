@@ -18,26 +18,29 @@ namespace hf {
             fresh = at < 0;
             if (fresh) {
                 LinkResponse R;
-                R.machine = mi;
                 R.link = link;
-                R.off = I.responseArena.size();
-                I.responseArena.resize(R.off + 6 * std::size_t(md.m.dofs()));
-                at = int(I.responses.size());
-                I.responses.push_back(R);
+                R.off = md.responseArena.size();
+                md.responseArena.resize(R.off + 6 * std::size_t(md.m.dofs()));
+                at = int(md.responses.size());
+                md.responses.push_back(R);
             }
             return at;
         }
 
-        void workOut(World::Impl &I, int at) {
-            LinkResponse &R = I.responses[std::size_t(at)];
-            I.machines[std::size_t(R.machine)].m.linkResponse(R.link, I.responseArena.data() + R.off, R.held, R.unheld);
+        void workOut(MachineData &md, int at) {
+            LinkResponse &R = md.responses[std::size_t(at)];
+            md.m.linkResponse(R.link, md.responseArena.data() + R.off, R.held, R.unheld);
         }
 
         int responseFor(World::Impl &I, int mi, int link) {
             bool fresh = false;
             const int at = responseSlot(I, mi, link, fresh);
-            if (fresh) workOut(I, at);
+            if (fresh) workOut(I.machines[std::size_t(mi)], at);
             return at;
+        }
+
+        const LinkResponse &responseOf(const World::Impl &I, const MachineSide &s) {
+            return I.machines[std::size_t(s.machine)].responses[std::size_t(s.response)];
         }
 
         double quadratic(const double M[6][6], const Force &a, const Force &b) {
@@ -84,7 +87,7 @@ namespace hf {
         }
 
         void addOwn(World::Impl &I, const ContactPrep &p, const MachineSide &s, Mobility &k) {
-            const LinkResponse &R = I.responses[std::size_t(s.response)];
+            const LinkResponse &R = responseOf(I, s);
             for (int x = 0; x < rowsOf(p); ++x) {
                 k.held[x] += quadratic(R.held, s.psi[x], s.psi[x]);
                 k.unheld[x] += quadratic(R.unheld, s.psi[x], s.psi[x]);
@@ -95,12 +98,12 @@ namespace hf {
         // Two ends on one machine: a push on either link moves the other, so the pair's mobility has a cross term.
         // Without it, two links a loop locks together would look free to each other.
         void addCross(World::Impl &I, const ContactPrep &p, const MachineSide &sa, const MachineSide &sb, Mobility &k) {
-            const LinkResponse &Ra = I.responses[std::size_t(sa.response)];
-            const LinkResponse &Rb = I.responses[std::size_t(sb.response)];
-            const Articulation &art = I.machines[std::size_t(sa.machine)].m.art;
+            const LinkResponse &Ra = responseOf(I, sa), &Rb = responseOf(I, sb);
+            const MachineData &md = I.machines[std::size_t(sa.machine)];
+            const Articulation &art = md.m.art;
             double H[6][6]; // a's twist from a unit wrench on b
             for (int col = 0; col < 6; ++col) {
-                const double *Z = I.responseArena.data() + Rb.off + std::size_t(col) * std::size_t(sb.n);
+                const double *Z = md.responseArena.data() + Rb.off + std::size_t(col) * std::size_t(sb.n);
                 const Motion t = art.twistOf(Ra.link, Z);
                 for (int r = 0; r < 6; ++r) H[r][col] = component(t, r);
             }
@@ -128,7 +131,8 @@ namespace hf {
         void addGripRows(World::Impl &I, ContactPrep &p, const ContactData &c, std::size_t &dense) {
             const BeltSlot &belt = I.belts[std::size_t(c.grip.belt)];
             const Group &guide = I.groups[std::size_t(p.b)], &carrier = I.groups[std::size_t(I.carrierGroup(belt))];
-            Machine &m = I.machines[std::size_t(guide.machine)].m;
+            MachineData &md = I.machines[std::size_t(guide.machine)];
+            Machine &m = md.m;
             const Articulation &art = m.art;
             const std::size_t n = std::size_t(m.dofs());
             const Vec3 axle = guide.c + c.grip.axle, lever = p.r2 - c.grip.axle;
@@ -138,7 +142,7 @@ namespace hf {
             p.denseMachine = guide.machine;
             p.denseOff = dense;
             dense += 6 * n;
-            double *g = I.responseArena.data() + p.denseOff;
+            double *g = md.responseArena.data() + p.denseOff;
             Mobility k;
             for (int x = 0; x < 3; ++x) {
                 double *gx = g + std::size_t(x) * n, *wx = g + std::size_t(3 + x) * n;
@@ -159,37 +163,53 @@ namespace hf {
 
     } // namespace
 
-    // Every link this sub-step's contacts will ask for, worked out machine by machine side by side on the host's workers:
-    // a machine's links share its scratch, so each machine's go in turn. One missed here is worked out when asked for.
-    void prepareResponses(World::Impl &I) {
+    // Every link this sub-step's contacts in the island will ask for, worked out machine by machine side by side on the
+    // host's workers: a machine's links share its scratch, so each machine's go in turn. One missed here is worked out
+    // when asked for. fresh holds machine then response, a pair each.
+    void prepareResponses(World::Impl &I, std::size_t island) {
+        const bool share = I.shareInside();
         std::vector<int> &fresh = I.freshResponses;
         fresh.clear();
-        for (const ContactData &c : I.contacts) {
-            if (c.machine >= 0 || !I.machineIsland[std::size_t(c.island)]) continue;
+        for (int ci = I.contactStart[island]; ci < I.contactStart[island + 1]; ++ci) {
+            const ContactData &c = I.contacts[std::size_t(ci)];
+            if (c.machine >= 0) continue;
             for (int gi : {c.ga, c.gb}) {
                 const Group &g = I.groups[std::size_t(gi)];
                 if (machineOf(g) < 0) continue;
+                if (!share) {
+                    responseFor(I, g.machine, g.link);
+                    continue;
+                }
                 bool taken = false;
                 const int at = responseSlot(I, g.machine, g.link, taken);
-                if (taken) fresh.push_back(at);
+                if (!taken) continue;
+                fresh.push_back(g.machine);
+                fresh.push_back(at);
             }
         }
+        if (!share) return;
         // Grouped by machine, each group's in the order they were taken.
-        std::sort(fresh.begin(), fresh.end(), [&](int a, int b) {
-            const int ma = I.responses[std::size_t(a)].machine, mb = I.responses[std::size_t(b)].machine;
+        const std::size_t count = fresh.size() / 2;
+        std::vector<int> &order = I.freshOrder;
+        order.resize(count);
+        for (std::size_t k = 0; k < count; ++k) order[k] = int(k);
+        std::sort(order.begin(), order.end(), [&](int a, int b) {
+            const int ma = fresh[2 * std::size_t(a)], mb = fresh[2 * std::size_t(b)];
             return ma != mb ? ma < mb : a < b;
         });
         std::vector<int> &starts = I.freshStarts;
         starts.clear();
-        for (std::size_t k = 0; k < fresh.size(); ++k)
-            if (k == 0 || I.responses[std::size_t(fresh[k])].machine != I.responses[std::size_t(fresh[k - 1])].machine)
-                starts.push_back(int(k));
-        starts.push_back(int(fresh.size()));
+        const auto machineAt = [&](std::size_t k) { return fresh[2 * std::size_t(order[k])]; };
+        for (std::size_t k = 0; k < count; ++k)
+            if (k == 0 || machineAt(k) != machineAt(k - 1)) starts.push_back(int(k));
+        starts.push_back(int(count));
         const auto machine = [&](std::size_t m) {
-            for (int k = starts[m]; k < starts[m + 1]; ++k) workOut(I, fresh[std::size_t(k)]);
+            MachineData &md = I.machines[std::size_t(machineAt(std::size_t(starts[m])))];
+            for (int k = starts[m]; k < starts[m + 1]; ++k)
+                workOut(md, fresh[2 * std::size_t(order[std::size_t(k)]) + 1]);
         };
         const std::size_t machines = starts.size() - 1;
-        if (I.parallel && machines >= 2 && fresh.size() >= 4) {
+        if (machines >= 2 && count >= 4) {
             I.parallel(machines, machine);
             return;
         }
@@ -239,20 +259,22 @@ namespace hf {
     namespace {
 
         void flushRun(World::Impl &I, int mi, bool pseudo) {
-            LinkRun &run = I.runs[pseudo][std::size_t(mi)];
+            MachineData &md = I.machines[std::size_t(mi)];
+            LinkRun &run = md.runs[pseudo];
             if (run.response < 0) return;
-            const LinkResponse &R = I.responses[std::size_t(run.response)];
-            I.machines[std::size_t(mi)].m.applyWrench(I.responseArena.data() + R.off, run.F, pseudo);
+            const LinkResponse &R = md.responses[std::size_t(run.response)];
+            md.m.applyWrench(md.responseArena.data() + R.off, run.F, pseudo);
             run.response = -1;
         }
 
         // The run on this link: its twist read once, then kept current by the impulses swept into it.
         LinkRun &runOn(World::Impl &I, int mi, int response, bool pseudo) {
-            LinkRun &run = I.runs[pseudo][std::size_t(mi)];
+            MachineData &md = I.machines[std::size_t(mi)];
+            LinkRun &run = md.runs[pseudo];
             if (run.response != response) {
                 flushRun(I, mi, pseudo);
-                const Machine &m = I.machines[std::size_t(mi)].m;
-                const LinkResponse &R = I.responses[std::size_t(response)];
+                const Machine &m = md.m;
+                const LinkResponse &R = md.responses[std::size_t(response)];
                 run.response = response;
                 run.V = m.art.twistOf(R.link, pseudo ? m.pseudo().data() : m.art.qdot.data());
                 run.F = Force{};
@@ -271,11 +293,12 @@ namespace hf {
         if (p.denseMachine < 0) return;
         // A run on the machine has impulses not yet in its velocity: in first, and its twist read again after.
         flushRun(I, p.denseMachine, pseudo);
-        const Machine &m = I.machines[std::size_t(p.denseMachine)].m;
+        const MachineData &md = I.machines[std::size_t(p.denseMachine)];
+        const Machine &m = md.m;
         const std::size_t n = std::size_t(m.dofs());
         const double *x = pseudo ? m.pseudo().data() : m.art.qdot.data();
         for (int r = 0; r < std::min(rows, 3); ++r)
-            v[r] += dot(I.responseArena.data() + p.denseOff + std::size_t(r) * n, x, n);
+            v[r] += dot(md.responseArena.data() + p.denseOff + std::size_t(r) * n, x, n);
     }
 
     void machineImpulse(World::Impl &I, const ContactPrep &p, bool pseudo, int rows, const double *l) {
@@ -285,18 +308,19 @@ namespace hf {
             for (int r = 0; r < rows; ++r) f += l[r] * s.psi[r];
             LinkRun &run = runOn(I, s.machine, s.response, pseudo);
             run.F += f;
-            run.V += times(I.responses[std::size_t(s.response)].held, f);
+            run.V += times(responseOf(I, s).held, f);
         }
         if (p.denseMachine < 0) return;
         flushRun(I, p.denseMachine, pseudo);
-        Machine &m = I.machines[std::size_t(p.denseMachine)].m;
-        const std::size_t n = std::size_t(m.dofs());
+        MachineData &md = I.machines[std::size_t(p.denseMachine)];
+        const std::size_t n = std::size_t(md.m.dofs());
         for (int r = 0; r < std::min(rows, 3); ++r)
-            if (l[r] != 0.0) m.applyContact(I.responseArena.data() + p.denseOff + std::size_t(3 + r) * n, l[r], pseudo);
+            if (l[r] != 0.0)
+                md.m.applyContact(md.responseArena.data() + p.denseOff + std::size_t(3 + r) * n, l[r], pseudo);
     }
 
     void flushRuns(World::Impl &I, bool pseudo) {
-        for (std::size_t mi = 0; mi < I.runs[pseudo].size(); ++mi) flushRun(I, int(mi), pseudo);
+        for (std::size_t mi = 0; mi < I.machines.size(); ++mi) flushRun(I, int(mi), pseudo);
     }
 
     void flushRuns(World::Impl &I, bool pseudo, const int *machines, int count) {

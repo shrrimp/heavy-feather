@@ -1,7 +1,9 @@
 #pragma once
 
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -40,6 +42,21 @@ namespace hf {
         Quat q{};
     };
 
+    // A run of contacts on one link, swept against its twist, written to the machine once the run ends.
+    struct LinkRun {
+        int response = -1;
+        Motion V;
+        Force F;
+    };
+
+    // A machine link's response to unit wrenches this sub-step (Machine::linkResponse), shared by its contacts: Z in
+    // its machine's response arena at off, and the link's 6×6 inverse inertia with nothing held.
+    struct LinkResponse {
+        int link = -1;
+        std::size_t off = 0;
+        double held[6][6] = {}, unheld[6][6] = {};
+    };
+
     struct MachineData {
         Machine m;
         std::vector<int> groupOfLink;
@@ -54,8 +71,12 @@ namespace hf {
         // last solve are kept, so a removed joint leaves nothing behind.
         std::vector<std::pair<std::uint64_t, RowState>> lastVel, lastPos;
 
-        // Per link: its response in this sub-step's cache, or -1.
+        // Per link: its response this sub-step, in responses, or -1. The responses' Z, a belt grip's rows and the
+        // springs' and swept ropes' rows on it live in its own arenas, so the island it is in builds them alone.
         std::vector<int> response;
+        std::vector<LinkResponse> responses;
+        std::vector<double> responseArena, arena;
+        LinkRun runs[2]; // on its velocity, and on its pseudo-velocity
         // The contacts it solves with its joints: between two of its links, or one and the static world.
         std::vector<int> contacts;
         std::vector<int> ropes; // the ropes it solves with its joints: every moving point of theirs is one of its links
@@ -104,7 +125,7 @@ namespace hf {
         } grip;
     };
 
-    // A contact end on a machine: its rows through the machine's mobility, n doubles each, in the arena as
+    // A contact end on a machine: its rows through the machine's mobility, n doubles each, in its arena as
     // gn, gt1, gt2, then W gn, W gt1, W gt2, and when the contact resists rolling or spin, the angular rows about t1,
     // t2 and n after them the same way.
     struct ContactBlock {
@@ -124,13 +145,6 @@ namespace hf {
         int response = -1;
         Force psi[6];
         int n = 0; // the machine's dofs
-    };
-
-    // A run of contacts on one link, swept against its twist, written to the machine once the run ends.
-    struct LinkRun {
-        int response = -1;
-        Motion V;
-        Force F;
     };
 
     struct ContactPrep {
@@ -160,16 +174,8 @@ namespace hf {
         std::size_t denseOff = 0;
     };
 
-    // A machine link's response to unit wrenches this sub-step (Machine::linkResponse), shared by its contacts: Z in
-    // the response arena at off, and the link's 6×6 inverse inertia with nothing held.
-    struct LinkResponse {
-        int machine = -1, link = -1;
-        std::size_t off = 0;
-        double held[6][6] = {}, unheld[6][6] = {};
-    };
-
     // A spring between bodies that aren't in one machine: a soft row swept with the contacts. Its velocity is
-    // vA - vB along n at the anchors; a machine end keeps g then W g in the arena.
+    // vA - vB along n at the anchors; a machine end keeps g then W g in its machine's arena.
     struct SpringPrep {
         int a = 0, b = 0;
         Vec3 n{}, r1{}, r2{}, imR1n{}, imR2n{};
@@ -191,9 +197,9 @@ namespace hf {
 
     // Ropes.cpp: a rope that isn't inside one machine, this sub-step: one row, J v + gamma λ = target with
     // 0 <= λ <= hi, J v the rate its slack grows by the bodies' motion. Its rigid groups in ropeEnds, its machines (g
-    // then W g in the arena) in ropeBlocks. The ropes of an island are solved together, exactly: see sweepRopes.
+    // then W g in each one's arena) in ropeBlocks. The ropes of an island are solved together, exactly: see sweepRopes.
     struct RopePrep {
-        int rope = 0, island = 0;
+        int rope = 0;
         int endBegin = 0, endCount = 0, blockBegin = 0, blockCount = 0;
         double k = 0.0, gamma = 0.0, target = 0.0, hi = 0.0, lambda = 0.0;
         double posTarget = 0.0, pseudo = 0.0; // its position row, a stretched rope without a spring
@@ -232,7 +238,7 @@ namespace hf {
 
     // RigidRows.cpp: one contact row of an island solved exactly in place of the sweep.
     struct ExactRow {
-        int a = 0, b = 0; // solver bodies
+        int a = 0, b = 0;                // solver bodies
         Vec3 lin{}, angA{}, angB{};      // J is (-lin, -angA) on a and (lin, angB) on b
         Vec3 dvA{}, dwA{}, dvB{}, dwB{}; // what a unit impulse does to each end
         double target = 0.0, relEps = 0.0, anchor = 0.0;
@@ -245,7 +251,7 @@ namespace hf {
     // A grab on a free body this sub-step: soft rows along the world's axes, then about them, swept with the contacts,
     // each set held within its cap together.
     struct GrabPrep {
-        int grab = 0, group = 0, island = 0;
+        int grab = 0, group = 0;
         Vec3 r{}; // the grabbed point from the group's centre
         double k[6] = {}, gamma[6] = {}, target[6] = {}, lambda[6] = {};
         bool turns = false;
@@ -304,18 +310,87 @@ namespace hf {
     // response arena, taken at `dense`, which moves past them. gripColumns is how many a contact will take there.
     std::size_t gripColumns(const World::Impl &I, const ContactData &c);
     void addMachineSides(World::Impl &I, ContactPrep &p, const ContactData &c, std::size_t &dense);
-    void prepareResponses(World::Impl &I);
+    void prepareResponses(World::Impl &I, std::size_t island);
     void machineVelocity(World::Impl &I, const ContactPrep &p, bool pseudo, int rows, double *v);
     void machineImpulse(World::Impl &I, const ContactPrep &p, bool pseudo, int rows, const double *l);
     void flushRuns(World::Impl &I, bool pseudo);
     void flushRuns(World::Impl &I, bool pseudo, const int *machines, int count);
+
+    // Indices sorted into islands, each island's in the order they came: island i's are order[start[i]] up to
+    // order[start[i + 1]]. One left out has island -1.
+    struct ByIsland {
+        std::vector<int> start, order, heads;
+        template <class F>
+        void build(std::size_t islands, std::size_t count, F &&islandOf) {
+            start.assign(islands + 1, 0);
+            for (std::size_t k = 0; k < count; ++k)
+                if (const int i = islandOf(k); i >= 0) ++start[std::size_t(i) + 1];
+            for (std::size_t i = 1; i <= islands; ++i) start[i] += start[i - 1];
+            order.resize(std::size_t(start[islands]));
+            heads.assign(start.begin(), start.end() - 1);
+            for (std::size_t k = 0; k < count; ++k)
+                if (const int i = islandOf(k); i >= 0) order[std::size_t(heads[std::size_t(i)]++)] = int(k);
+        }
+        std::span<const int> of(std::size_t island) const {
+            return {order.data() + start[island], std::size_t(start[island + 1] - start[island])};
+        }
+    };
+
+    // An island's share of a buffer the step sized for every island at once, as much as it could ever need: filled
+    // like a vector, never past its room, so the island's thread writes nothing another reads.
+    template <class T>
+    struct Slice {
+        T *at = nullptr;
+        std::size_t count = 0, room = 0;
+
+        void bind(std::vector<T> &buffer, std::size_t begin, std::size_t end) {
+            at = buffer.data() + begin;
+            room = end - begin;
+            count = 0;
+        }
+        void clear() { count = 0; }
+        void push_back(const T &v) {
+            assert(count < room);
+            at[count++] = v;
+        }
+        // Grown, the new slots are as new.
+        void resize(std::size_t n) {
+            assert(n <= room);
+            for (std::size_t k = count; k < n; ++k) at[k] = T{};
+            count = n;
+        }
+        std::size_t size() const { return count; }
+        bool empty() const { return count == 0; }
+        T *data() { return at; }
+        T *begin() { return at; }
+        T *end() { return at + count; }
+        const T *begin() const { return at; }
+        const T *end() const { return at + count; }
+        T &back() { return at[count - 1]; }
+        T &operator[](std::size_t k) { return at[k]; }
+        const T &operator[](std::size_t k) const { return at[k]; }
+    };
+
+    // One island's rows this sub-step, built and swept by whichever thread takes the island: its contacts' (in the
+    // contacts' order), its loose springs', its swept ropes' and its grabs'; a rigid island's impacts.
+    struct IslandRows {
+        Slice<ContactPrep> prep;
+        Slice<SpringPrep> springs;
+        Slice<RopePrep> ropes;
+        Slice<RopeEnd> ropeEnds;
+        Slice<ContactBlock> ropeBlocks;
+        Slice<double> ropeS; // the ropes' couplings, n × n
+        Slice<GrabPrep> grabs;
+        Slice<int> impacts;  // a rigid island's rows taking an impact
+        int rigidRows = 0;   // and how many it sweeps
+        double laps[5] = {}; // its phases' time this pass, when the step is timed
+    };
 
     struct HF_NO_EXPORT World::Impl {
         WorldSettings settings;
         std::vector<BodySlot> bodies;
         std::vector<JointSlot> joints;
         std::vector<GrabSlot> grabs;
-        std::vector<GrabPrep> grabPreps;
         std::vector<RopeSlot> ropes;
         std::vector<BeltSlot> belts;
         std::vector<std::uint32_t> freeBodies, freeJoints, freeGrabs, freeRopes, freeBelts;
@@ -333,28 +408,22 @@ namespace hf {
         bool pushesFresh = false;
 
         std::vector<ContactData> contacts;
-        std::vector<ContactPrep> prep;
-        std::vector<SpringPrep> springs;
-        // Ropes.cpp: this step's stepped ropes, and the swept ones' rows this sub-step, island by island (ropeStart).
-        std::vector<int> steppedRopes;
-        std::vector<RopePrep> ropePreps;
-        std::vector<RopeEnd> ropeEnds;
-        std::vector<ContactBlock> ropeBlocks;
-        std::vector<RopePrep> ropeSorted;
-        std::vector<int> ropeStart;
-        std::vector<std::size_t> ropeBlockStart; // per island, into ropeS: its ropes' couplings, n × n
-        std::vector<double> ropeS;
+        std::vector<int> steppedRopes;   // Ropes.cpp: this step's
         std::vector<RopeId> brokenRopes; // the last step's
         std::vector<BeltId> brokenBelts;
-        std::vector<double> arena;
-        std::vector<LinkResponse> responses;
-        std::vector<double> responseArena;
-        std::vector<int> freshResponses, freshStarts; // this sub-step's, by machine, worked out side by side (prepareResponses)
-        // prepareContacts: each machine-island contact's slot in prep, and in the response arena.
-        std::vector<int> prepContact;
+        std::vector<IslandRows> islandRows; // per island, its share of the buffers below
+        std::vector<ContactPrep> prepBuffer;
+        std::vector<SpringPrep> springBuffer;
+        std::vector<RopePrep> ropeBuffer;
+        std::vector<RopeEnd> ropeEndBuffer;
+        std::vector<ContactBlock> ropeBlockBuffer;
+        std::vector<double> ropeSBuffer;
+        std::vector<GrabPrep> grabBuffer;
+        std::vector<int> impactBuffer;
+        // prepareResponses and prepareContacts sharing out one island's work.
+        std::vector<int> freshResponses, freshOrder, freshStarts, prepContact;
         std::vector<std::size_t> prepDense;
-        std::vector<LinkRun> runs[2]; // per machine: on its velocity, and on its pseudo-velocity
-        std::vector<WarmStart> warm;  // sorted by key
+        std::vector<WarmStart> warm; // sorted by key
         // Contacts between bodies that are all asleep or static, kept from step to step with their impulses, so the
         // host hands only pairs with an awake end. Sorted by key.
         std::vector<ContactData> kept, keptScratch, newlyKept;
@@ -399,31 +468,42 @@ namespace hf {
         // The host's workers, and whether this step's islands are many and busy enough to share them out.
         World::Parallel parallel;
         bool sideBySide = false;
-        template <class F> void eachIsland(F &&f) {
-            const std::size_t L = std::size_t(islands);
+        template <class F>
+        void eachIslandOf(const std::vector<int> &list, F &&f) {
             if (sideBySide && parallel) {
-                parallel(L, std::function<void(std::size_t)>(f));
+                parallel(list.size(), [&](std::size_t k) { f(std::size_t(list[k])); });
                 return;
             }
-            for (std::size_t i = 0; i < L; ++i) f(i);
+            for (int island : list) f(std::size_t(island));
         }
         // An island's stepped machines, in the order they always solve in.
-        template <class F> void eachIslandsMachines(F &&f) {
-            eachIsland([&](std::size_t i) {
-                for (int k = machineStart[i]; k < machineStart[i + 1]; ++k) f(machines[std::size_t(machineOrder[std::size_t(k)])]);
-            });
+        template <class F>
+        void eachMachineOf(std::size_t island, F &&f) {
+            for (int k = machineStart[island]; k < machineStart[island + 1]; ++k)
+                f(machines[std::size_t(machineOrder[std::size_t(k)])]);
         }
-        // This step's moving and kinematic groups, and its stepped machines: what a sub-step loops over. A step is two
-        // passes, each of its own sub-steps: the machine islands', then the rigid islands'. Each loops over its own
-        // groups, the kinematic ones in both.
-        std::vector<int> steppedGroups, steppedMachines, passGroups[2];
+        // This step's moving and kinematic groups, and its stepped machines. A step is two passes, each of its own
+        // sub-steps: the machine islands', then the rigid islands'. Each moves its islands' groups and the kinematic
+        // ones, each from where the step found it.
+        std::vector<int> steppedGroups, steppedMachines;
         int pass = 0;                      // 0: the machine islands', 1: the rigid islands'
         std::vector<std::uint32_t> forced; // bodies with a force or torque for the next step
-        // Contacts.cpp: per island, its rows (in prep), its springs and its machines, and whether it holds a machine.
-        std::vector<int> rowStart, springStart, springOrder, machineStart, machineOrder, heads;
+        // Per pass, its groups by island. A kinematic group read by one island only is that island's to move; one
+        // read by none or several, loose, is moved by the pass, between its phases.
+        ByIsland passGroups[2];
+        std::vector<int> looseKinematic[2], kinematicOwner;
+        bool kinematicShared[2] = {false, false}; // read by two islands or more: the islands go phase by phase
+        // Per island, as beginContacts sorted them: its contacts and its machines, and whether it holds a machine;
+        // its loose springs, stepped ropes, grabs and belts.
+        std::vector<int> contactStart, machineStart, machineOrder, heads;
         std::vector<std::uint8_t> machineIsland;
-        std::vector<int> impactRows; // the rows taking an impact this sub-step, island by island (impactStart)
-        std::vector<int> impactStart;
+        ByIsland springsByIsland, ropesByIsland, grabsByIsland, beltsByIsland, rigidBodiesByIsland;
+        // Each pass's islands, the busiest first, and how busy each is: its contacts, and its machines' links.
+        std::vector<int> passIslands[2];
+        std::vector<double> islandWeight;
+        // The islands shared out on the workers: no phase inside one shares out work of its own.
+        bool islandsShared = false;
+        bool shareInside() const { return parallel && !islandsShared; }
         std::vector<SolverBody> solverBodies;
         std::vector<RigidRow> rigidRows; // island by island (rigidStart)
         std::vector<RigidTurn> rigidTurns;
@@ -447,7 +527,7 @@ namespace hf {
             thread_local SolveScratch s;
             return s;
         }
-        int rowsOfKind[2] = {0, 0}; // rigid, machine
+        int rowsOfKind[2] = {0, 0}; // rigid, machine: the last sub-step's
         std::vector<std::uint8_t> seeded, reached, unitStepped, unitStill, unitAsleep, unitVetoed;
         // Per group, kept beside the groups rather than in them, out of the solver's way.
         std::vector<Settle> settles;
@@ -502,14 +582,14 @@ namespace hf {
         void contactPositionRows(MachineData &md);       // and their position rows
         void recordContacts(MachineData &md);            // their answers, back into the contacts
         double contactDepth(const ContactData &c) const; // refreshed from the poses, after updateTurned
-        void updateTurned();                             // this pass's groups
-        void prepareContacts();
-        void prepareSprings();
-        void prepareGrabs();
-        void sweepGrabs(int island);
-        void solveContacts();
-        void relaxContacts();
-        void solveContactPositions();
+        void updateTurned(std::size_t island);           // its groups in this pass
+        void prepareContacts(std::size_t island);
+        void prepareSprings(std::size_t island);
+        void prepareGrabs(std::size_t island);
+        void sweepGrabs(IslandRows &rows);
+        void solveContacts(std::size_t island);
+        void relaxContacts(std::size_t island);
+        void solveContactPositions(std::size_t island);
         void restitution();
         void storeContacts();
         void keepResting(); // once the step is done: contacts left between sleepers stay in the world
@@ -517,12 +597,12 @@ namespace hf {
         // Ropes.cpp
         void beginRopes();         // once a step, in beginContacts: which are stepped, and how each is solved
         void layRope(RopeSlot &r); // as it lies: its bends and its span
-        void measureRopes();       // each sub-step, before the machines' solves: the ropes as they lie
-        void prepareRopes();       // the swept ones' rows, after the springs'
-        void sweepRopes(int island, bool pseudo);
-        void recordRopes(MachineData &md); // the rows its solve held, read back
-        void afterRopes();                 // each sub-step, its velocities solved: the spools' length
-        void endRopes();                   // once the step is done: peaks, breaks
+        void measureRopes(std::size_t island); // each sub-step, before the machines' solves: the ropes as they lie
+        void prepareRopes(std::size_t island); // the swept ones' rows, after the springs'
+        void sweepRopes(IslandRows &rows, bool pseudo);
+        void recordRopes(MachineData &md);   // the rows its solve held, read back
+        void afterRopes(std::size_t island); // each sub-step, its velocities solved: the spools' length
+        void endRopes();                     // once the step is done: peaks, breaks
         void wakeRope(const RopeSlot &r);
         bool ropeEngaged(const RopeSlot &r);
         double ropeSpanIn(const RopeSlot &r, const MachineData &md) { return spanIn(r.route, r.bends, false, md); }
@@ -538,12 +618,12 @@ namespace hf {
         void beginBelts();         // once a step, after the machines are read: which machine holds each, and where
         void layBelt(BeltSlot &b); // as it lies: its bends, its span
         void placeTeeth(BeltSlot &b);
-        void measureBelts(); // each sub-step, before the machines' solves
+        void measureBelts(std::size_t island); // each sub-step, before the machines' solves
         bool loopOf(const BeltDesc &desc, std::span<const BeltGuide> loop, BeltSlot &b) const;
         bool guidesHere(std::span<const BeltGuide> loop) const;
         ContactData::Grip gripOf(const Contact &k, const Group &guide) const;
         Vec3 gripVelocity(const ContactData &c) const; // the belt's at the point, on b's end
-        void recordGrips();                            // each guide's push from its belt's contacts
+        void recordGrips(std::size_t island);          // each guide's push from its belt's contacts
         void recordBelts(MachineData &md);             // the rows its solve held, read back
         void endBelts(); // once the step is done, faults put back: how far each has run, what broke
         void removeBeltsOn(JointId hinge);
@@ -554,16 +634,16 @@ namespace hf {
         void beltLinkState(const BeltSlot &b, Vec3 &c, Quat &R, Vec3 &v, Vec3 &w) const;
 
         // RigidRows.cpp
-        void beginRigidRows();             // once a step, after beginContacts
-        void prepareRigidRows();           // each sub-step, before the sweeps
-        void solveRigidIsland(int island); // its velocity sweeps
+        void beginRigidRows();                     // once a step, after beginContacts
+        void prepareRigidRows(std::size_t island); // each sub-step, before the sweeps
+        void solveRigidIsland(int island);         // its velocity sweeps
         void rigidPositions(int island);
         void relaxRigidIsland(int island);
         void exactVelocities(int island, bool relax);
         void exactPositions(int island);
         void solveExact(int island, bool pseudo);
-        void rigidVelocitiesOut(); // the sweeps' answers, back into the groups
-        void rigidPositionsOut();
+        void rigidVelocitiesOut(std::size_t island); // the sweeps' answers, back into the groups
+        void rigidPositionsOut(std::size_t island);
         void rigidRestitution();
         void endRigidRows(); // the impulses, back into the contacts
         void gatherPushes();
@@ -604,9 +684,12 @@ namespace hf {
         void endSleep();              // who falls asleep, and who lost the support they slept on
         void wakePartners(BodyId id); // whatever it touched lately
 
+        // Step.cpp
         void step(double dt);
-        template <typename Laps>
-        void subStep(int i, int n, Laps &laps, StepProfile &profile);
+        void islandsOfPass(); // passGroups, the kinematic groups' owners
+        // One phase of sub-step i of n for one island of this pass. kPhases of them make a sub-step.
+        void phase(int which, std::size_t island, int i, int n);
+        void loosePhase(int which, int i, int n); // the loose kinematic groups' part of it
     };
 
 } // namespace hf

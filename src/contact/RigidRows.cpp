@@ -24,8 +24,9 @@ namespace hf {
         constexpr double kExactMinMass = 2.0; // kg
         // The dense solve costs the cube of its rows; bigger islands keep the sweep.
         constexpr int kExactMaxRows = 128;
-        // What an island's exact solves may cost a step, in passes of kExactMaxRows rows, about 2 ms: a pile the pivoting
-        // can't settle -- a player walking on it -- would otherwise take tens. Past it the island is swept until the next.
+        // What an island's exact solves may cost a step, in passes of kExactMaxRows rows, about 2 ms: a pile the
+        // pivoting can't settle -- a player walking on it -- would otherwise take tens. Past it the island is swept
+        // until the next.
         constexpr double kExactBudget = 64.0;
         // The PGS backstop of a solve out of passes, in passes.
         constexpr double kExactBackstop = 4.0;
@@ -212,6 +213,9 @@ namespace hf {
             b.moves = moves(g);
             b.invMass = b.moves ? g.invMass : 0.0;
             b.invI = b.moves ? g.invInertiaWorld() : Mat3{};
+            // What doesn't move keeps its velocity through the step: a kinematic body's, or none.
+            b.v = g.v;
+            b.w = g.w;
             solverBodies.push_back(b);
             return s;
         };
@@ -258,6 +262,10 @@ namespace hf {
             ++rigidStart[std::size_t(c.island) + 1];
         }
         for (std::size_t i = 1; i < rigidStart.size(); ++i) rigidStart[i] += rigidStart[i - 1];
+        rigidBodiesByIsland.build(std::size_t(islands), solverBodies.size(), [&](std::size_t k) {
+            const SolverBody &b = solverBodies[k];
+            return b.moves ? groups[std::size_t(b.group)].island : -1;
+        });
 
         heavyIsland.assign(std::size_t(islands), 0);
         exactIsland.assign(std::size_t(islands), 0);
@@ -277,54 +285,49 @@ namespace hf {
         }
     }
 
-    void World::Impl::prepareRigidRows() {
-        const std::size_t L = std::size_t(islands);
-        impactRows.clear();
-        impactStart.assign(L + 1, 0);
-        rowsOfKind[0] = 0;
-        for (SolverBody &b : solverBodies) {
+    void World::Impl::prepareRigidRows(std::size_t island) {
+        IslandRows &out = islandRows[island];
+        out.impacts.clear();
+        out.rigidRows = 0;
+        for (int k : rigidBodiesByIsland.of(island)) {
+            SolverBody &b = solverBodies[std::size_t(k)];
             const Group &g = groups[std::size_t(b.group)];
             b.v = g.v;
             b.w = g.w;
             b.pv = b.pw = Vec3{};
         }
         const SoftParams soft = SoftParams::fromHertz(kContactHertz, kContactDamping, h);
-        for (std::size_t island = 0; island < L; ++island) {
-            impactStart[island] = int(impactRows.size());
-            if (machineIsland[island]) continue;
-            int rows = 0;
-            for (int k = rigidStart[island]; k < rigidStart[island + 1]; ++k) {
-                RigidRow &r = rigidRows[std::size_t(k)];
-                ContactData &c = contacts[std::size_t(r.contact)];
-                c.depth = contactDepth(c);
-                if (c.impact > 0) --c.impact;
-                // A gap is speculative: the pair may close it within the sub-step and no faster. One it isn't closing
-                // fast enough to reach could only solve to zero: the next sub-step looks again.
-                const RowKind kind = rowKind(c.in, c.depth);
-                const double approach = -velocityOf(solverBodies, r, false).n;
-                r.active = !(kind.gap && r.lnMax <= 0.0 && approach * h * kGapReach < -kind.excess);
-                if (!r.active) continue;
-                ++rowsOfKind[0];
-                rows += r.turn >= 0 ? 6 : 3;
-                if (approach > kRestitutionMinSpeed) c.impact = 2;
-                if (c.impact > 0) impactRows.push_back(k);
-                const RowTargets targets = rowTargets(kind, c.in, c.depth, h, r.kn, soft);
-                r.spring = kind.spring;
-                r.massCoeff = targets.soft.massCoeff;
-                r.impulseCoeff = targets.soft.impulseCoeff;
-                r.vtarget = targets.vtarget;
-                r.posBias = targets.posBias;
-                if (kind.spring) r.refLn = 0.0;
-                r.pseudo = 0.0;
-                push(solverBodies, r, r.ln * r.n + r.lt1 * r.t1 + r.lt2 * r.t2);
-                if (r.turn >= 0) {
-                    const RigidTurn &t = rigidTurns[std::size_t(r.turn)];
-                    turn(solverBodies, r, t.lr1 * r.t1 + t.lr2 * r.t2 + t.ls * r.n);
-                }
+        int rows = 0;
+        for (int k = rigidStart[island]; k < rigidStart[island + 1]; ++k) {
+            RigidRow &r = rigidRows[std::size_t(k)];
+            ContactData &c = contacts[std::size_t(r.contact)];
+            c.depth = contactDepth(c);
+            if (c.impact > 0) --c.impact;
+            // A gap is speculative: the pair may close it within the sub-step and no faster. One it isn't closing
+            // fast enough to reach could only solve to zero: the next sub-step looks again.
+            const RowKind kind = rowKind(c.in, c.depth);
+            const double approach = -velocityOf(solverBodies, r, false).n;
+            r.active = !(kind.gap && r.lnMax <= 0.0 && approach * h * kGapReach < -kind.excess);
+            if (!r.active) continue;
+            ++out.rigidRows;
+            rows += r.turn >= 0 ? 6 : 3;
+            if (approach > kRestitutionMinSpeed) c.impact = 2;
+            if (c.impact > 0) out.impacts.push_back(k);
+            const RowTargets targets = rowTargets(kind, c.in, c.depth, h, r.kn, soft);
+            r.spring = kind.spring;
+            r.massCoeff = targets.soft.massCoeff;
+            r.impulseCoeff = targets.soft.impulseCoeff;
+            r.vtarget = targets.vtarget;
+            r.posBias = targets.posBias;
+            if (kind.spring) r.refLn = 0.0;
+            r.pseudo = 0.0;
+            push(solverBodies, r, r.ln * r.n + r.lt1 * r.t1 + r.lt2 * r.t2);
+            if (r.turn >= 0) {
+                const RigidTurn &t = rigidTurns[std::size_t(r.turn)];
+                turn(solverBodies, r, t.lr1 * r.t1 + t.lr2 * r.t2 + t.ls * r.n);
             }
-            exactIsland[island] = heavyIsland[island] && rows <= kExactMaxRows && exactWork[island] < kExactBudget;
         }
-        impactStart[L] = int(impactRows.size());
+        exactIsland[island] = heavyIsland[island] && rows <= kExactMaxRows && exactWork[island] < kExactBudget;
     }
 
     void World::Impl::solveRigidIsland(int island) {
@@ -338,10 +341,10 @@ namespace hf {
             *this, [&](int k) -> RigidRow & { return rigidRows[std::size_t(begin + k)]; }, count,
             std::max(1, settings.rigidIterations));
         // An impact's rows, on a machine island's budget of their own.
-        const int *impacts = impactRows.data() + impactStart[i];
+        const Slice<int> &impacts = islandRows[i].impacts;
         solve(
-            *this, [&](int k) -> RigidRow & { return rigidRows[std::size_t(impacts[k])]; },
-            impactStart[i + 1] - impactStart[i], std::max(1, settings.contactIterations));
+            *this, [&](int k) -> RigidRow & { return rigidRows[std::size_t(impacts[std::size_t(k)])]; },
+            int(impacts.size()), std::max(1, settings.contactIterations));
     }
 
     void World::Impl::relaxRigidIsland(int island) {
@@ -360,10 +363,10 @@ namespace hf {
         relaxRows(
             *this, [&](int k) -> RigidRow & { return rigidRows[std::size_t(begin + k)]; }, count,
             std::max(0, settings.rigidRelaxIterations));
-        const int *impacts = impactRows.data() + impactStart[i];
+        const Slice<int> &impacts = islandRows[i].impacts;
         relaxRows(
-            *this, [&](int k) -> RigidRow & { return rigidRows[std::size_t(impacts[k])]; },
-            impactStart[i + 1] - impactStart[i], kRelaxIterations);
+            *this, [&](int k) -> RigidRow & { return rigidRows[std::size_t(impacts[std::size_t(k)])]; },
+            int(impacts.size()), kRelaxIterations);
     }
 
     // Penetration past the slop, pushed out with a pseudo-velocity the integration spends and forgets.
@@ -552,8 +555,8 @@ namespace hf {
         const double size = double(m) / double(kExactMaxRows), perPass = size * size * size;
         double &work = exactWork[std::size_t(island)];
         const int passes = int(std::clamp((kExactBudget - work) / perPass, 1.0, 64.0));
-        const BoxLcpStats st = solveBoxLcp(sc.exactA, sc.exactB, sc.exactLo, sc.exactHi, int(m), sc.exactX, sc.exactState,
-                                           sc.exactLcp, sc.exactFollow, passes);
+        const BoxLcpStats st = solveBoxLcp(sc.exactA, sc.exactB, sc.exactLo, sc.exactHi, int(m), sc.exactX,
+                                           sc.exactState, sc.exactLcp, sc.exactFollow, passes);
         work += (double(st.passes) + (st.fallback ? kExactBackstop : 0.0)) * perPass;
 
         for (std::size_t i = 0; i < m; ++i)
@@ -569,21 +572,22 @@ namespace hf {
                 sc.exactX[i + 1] *= cap / len;
             }
         }
-        for (std::size_t i = 0; i < m; ++i) exactPush(solverBodies, sc.exactRows[i], sc.exactX[i] - sc.exactX0[i], pseudo);
+        for (std::size_t i = 0; i < m; ++i)
+            exactPush(solverBodies, sc.exactRows[i], sc.exactX[i] - sc.exactX0[i], pseudo);
     }
 
-    void World::Impl::rigidVelocitiesOut() {
-        for (const SolverBody &b : solverBodies) {
-            if (!b.moves) continue;
+    void World::Impl::rigidVelocitiesOut(std::size_t island) {
+        for (int k : rigidBodiesByIsland.of(island)) {
+            const SolverBody &b = solverBodies[std::size_t(k)];
             Group &g = groups[std::size_t(b.group)];
             g.v = b.v;
             g.w = b.w;
         }
     }
 
-    void World::Impl::rigidPositionsOut() {
-        for (const SolverBody &b : solverBodies) {
-            if (!b.moves) continue;
+    void World::Impl::rigidPositionsOut(std::size_t island) {
+        for (int k : rigidBodiesByIsland.of(island)) {
+            const SolverBody &b = solverBodies[std::size_t(k)];
             Group &g = groups[std::size_t(b.group)];
             g.pv = b.pv;
             g.pw = b.pw;
@@ -602,7 +606,7 @@ namespace hf {
                 push(solverBodies, r, (lnn - r.ln) * r.n);
                 r.ln = lnn;
             }
-        rigidVelocitiesOut();
+        for (std::size_t island = 0; island < std::size_t(islands); ++island) rigidVelocitiesOut(island);
     }
 
     void World::Impl::endRigidRows() {

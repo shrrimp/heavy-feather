@@ -52,13 +52,7 @@ namespace hf {
     // Once per step: the host's contacts in group frames, their warm start, and the approach speed a bounce
     // reflects, sampled before anything has touched a velocity.
     void World::Impl::beginContacts() {
-        // A pass that doesn't run this step leaves nothing of the last behind: restitution reads these rows.
-        prep.clear();
-        springs.clear();
-        grabPreps.clear();
-        ropePreps.clear();
-        ropeStart.clear();
-        rowsOfKind[0] = rowsOfKind[1] = 0;
+        const std::size_t L = std::size_t(islands);
         for (int gi : steppedGroups) {
             Group &g = groups[std::size_t(gi)];
             g.c0 = g.c;
@@ -163,7 +157,6 @@ namespace hf {
 
         // Then island by island, each in that order: an island is solved whole, on its own budget. One holding a
         // machine, a mechanism contact or a loose spring is a machine island.
-        const std::size_t L = std::size_t(islands);
         machineIsland.assign(L, 0);
         machineStart.assign(L + 1, 0);
         for (const MachineData &md : machines) {
@@ -191,27 +184,88 @@ namespace hf {
         }
         // And a swept rope, as a loose spring.
         beginRopes();
-        rowStart.assign(L + 1, 0);
+        contactStart.assign(L + 1, 0);
         for (ContactData &c : contacts) {
             const Group &a = groups[std::size_t(c.ga)];
             c.island = moves(a) ? a.island : groups[std::size_t(c.gb)].island;
             if (c.in.mechanism) machineIsland[std::size_t(c.island)] = 1;
-            ++rowStart[std::size_t(c.island) + 1];
+            ++contactStart[std::size_t(c.island) + 1];
         }
-        for (std::size_t i = 1; i <= L; ++i) rowStart[i] += rowStart[i - 1];
+        for (std::size_t i = 1; i <= L; ++i) contactStart[i] += contactStart[i - 1];
         // Side by side only with three islands or more that have work, a machine or a heap of rows: each share of the
         // workers costs a wake, which a light step would spend more on than it saves.
         int busy = 0;
-        for (std::size_t i = 0; i < L; ++i) busy += machineStart[i + 1] > machineStart[i] || rowStart[i + 1] - rowStart[i] >= 16;
+        for (std::size_t i = 0; i < L; ++i)
+            busy += machineStart[i + 1] > machineStart[i] || contactStart[i + 1] - contactStart[i] >= 16;
         sideBySide = busy >= 3;
-        heads.assign(rowStart.begin(), rowStart.end() - 1);
+        heads.assign(contactStart.begin(), contactStart.end() - 1);
         for (const ContactData &c : contacts) contactScratch[std::size_t(heads[std::size_t(c.island)]++)] = c;
         contacts.swap(contactScratch);
 
         for (MachineData &md : machines) md.contacts.clear();
         for (std::size_t i = 0; i < contacts.size(); ++i)
             if (contacts[i].machine >= 0) machines[std::size_t(contacts[i].machine)].contacts.push_back(int(i));
+
+        // What each island sweeps besides its contacts: its loose springs, ropes, grabs and belts.
+        springsByIsland.build(L, looseSprings.size(), [&](std::size_t k) {
+            const Group &a = groups[std::size_t(looseSprings[k].A.group)],
+                        &b = groups[std::size_t(looseSprings[k].B.group)];
+            if (moves(a)) return a.island;
+            return moves(b) ? b.island : -1;
+        });
+        ropesByIsland.build(L, steppedRopes.size(),
+                            [&](std::size_t k) { return ropes[std::size_t(steppedRopes[k])].island; });
+        grabsByIsland.build(L, grabs.size(), [&](std::size_t k) {
+            const GrabSlot &s = grabs[k];
+            const BodySlot *b = s.alive ? body(s.body) : nullptr;
+            if (!b || b->group < 0) return -1;
+            const Group &g = groups[std::size_t(b->group)];
+            return moves(g) && machineOf(g) < 0 ? g.island : -1;
+        });
+        beltsByIsland.build(L, belts.size(), [&](std::size_t k) {
+            const BeltSlot &b = belts[k];
+            if (!b.alive || b.machine < 0) return -1;
+            return groups[std::size_t(machines[std::size_t(b.machine)].groupOfLink[0])].island;
+        });
         beginRigidRows();
+
+        // Each island's room in the rows' buffers: a row for each of its contacts, springs, ropes and grabs; an end and
+        // a machine for each point of its ropes. Bound afresh, a pass that doesn't run this step leaves nothing of the
+        // last behind: restitution reads these rows.
+        islandRows.resize(L);
+        std::size_t ends = 0, couplings = 0;
+        for (std::size_t i = 0; i < L; ++i) {
+            for (int k : ropesByIsland.of(i)) ends += ropes[std::size_t(steppedRopes[std::size_t(k)])].bends.size();
+            const std::size_t n = ropesByIsland.of(i).size();
+            couplings += n * n;
+        }
+        prepBuffer.resize(contacts.size());
+        springBuffer.resize(springsByIsland.order.size());
+        ropeBuffer.resize(steppedRopes.size());
+        ropeEndBuffer.resize(ends);
+        ropeBlockBuffer.resize(ends);
+        ropeSBuffer.resize(couplings);
+        grabBuffer.resize(grabsByIsland.order.size());
+        impactBuffer.resize(rigidRows.size());
+        ends = couplings = 0;
+        for (std::size_t i = 0; i < L; ++i) {
+            IslandRows &rows = islandRows[i];
+            rows.prep.bind(prepBuffer, std::size_t(contactStart[i]), std::size_t(contactStart[i + 1]));
+            rows.springs.bind(springBuffer, std::size_t(springsByIsland.start[i]),
+                              std::size_t(springsByIsland.start[i + 1]));
+            rows.ropes.bind(ropeBuffer, std::size_t(ropesByIsland.start[i]), std::size_t(ropesByIsland.start[i + 1]));
+            rows.grabs.bind(grabBuffer, std::size_t(grabsByIsland.start[i]), std::size_t(grabsByIsland.start[i + 1]));
+            rows.impacts.bind(impactBuffer, std::size_t(rigidStart[i]), std::size_t(rigidStart[i + 1]));
+            std::size_t mine = 0;
+            for (int k : ropesByIsland.of(i)) mine += ropes[std::size_t(steppedRopes[std::size_t(k)])].bends.size();
+            rows.ropeEnds.bind(ropeEndBuffer, ends, ends + mine);
+            rows.ropeBlocks.bind(ropeBlockBuffer, ends, ends + mine);
+            ends += mine;
+            const std::size_t n = ropesByIsland.of(i).size();
+            rows.ropeS.bind(ropeSBuffer, couplings, couplings + n * n);
+            couplings += n * n;
+            rows.rigidRows = 0;
+        }
     }
 
     // Once the step is done: a contact whose ends are all asleep or static now stays in the world, with its impulses,
@@ -335,31 +389,40 @@ namespace hf {
         return c.depth0 - dot(shift(b, c.grip.axle) + turned - shift(a, c.rA), c.n);
     }
 
-    void World::Impl::updateTurned() {
-        for (int gi : passGroups[pass]) {
+    void World::Impl::updateTurned(std::size_t island) {
+        for (int gi : passGroups[pass].of(island)) {
             Group &g = groups[std::size_t(gi)];
             g.turned = rotationVectorOf(g.q * conjugate(g.q0));
         }
     }
 
-    void World::Impl::prepareContacts() {
+    void World::Impl::prepareContacts(std::size_t island) {
+        Slice<ContactPrep> &prep = islandRows[island].prep;
         prep.clear();
-        arena.clear();
-        for (const LinkResponse &R : responses) machines[std::size_t(R.machine)].response[std::size_t(R.link)] = -1;
-        responses.clear();
-        responseArena.clear();
-        prepareResponses(*this);
-        for (std::vector<LinkRun> &r : runs) r.assign(machines.size(), LinkRun{});
+        eachMachineOf(island, [](MachineData &md) {
+            for (const LinkResponse &R : md.responses) md.response[std::size_t(R.link)] = -1;
+            md.responses.clear();
+            md.responseArena.clear();
+            md.arena.clear();
+            md.runs[0] = md.runs[1] = LinkRun{};
+        });
+        prepareResponses(*this, island);
         const SoftParams soft = SoftParams::fromHertz(kContactHertz, kContactDamping, h);
 
         // A row's own terms read nothing a warm start changes: with track grips to work through (a solve through the
         // whole machine each) and workers to share them, every contact's are worked out first, side by side, each in
         // its own slot of prep and of the response arena; then, in the contacts' order, the gaps no one is closing are
         // dropped, the rest warm started and closed up. Either way, exactly as one sweep through would.
-        const std::size_t L = std::size_t(islands);
-        const auto candidate = [&](const ContactData &c) {
-            // A rigid island's rows are lean ones, made once a step: see RigidRows.cpp.
-            return c.machine < 0 && machineIsland[std::size_t(c.island)];
+        const int first = contactStart[island], last = contactStart[island + 1];
+        const auto candidate = [&](const ContactData &c) { return c.machine < 0; };
+        // A belt's grip rows go in its guide's machine's arena.
+        const auto gripRoom = [&](const ContactData &c) -> std::size_t {
+            const std::size_t columns = gripColumns(*this, c);
+            if (columns == 0) return 0;
+            std::vector<double> &arena = machines[std::size_t(groups[std::size_t(c.gb)].machine)].responseArena;
+            const std::size_t at = arena.size();
+            arena.resize(at + columns, 0.0);
+            return at;
         };
         const auto terms = [&](std::size_t ci, ContactPrep &p, std::size_t dense) {
             ContactData &c = contacts[ci];
@@ -441,33 +504,29 @@ namespace hf {
         };
 
         std::size_t grips = 0;
-        if (parallel)
-            for (const ContactData &c : contacts) grips += candidate(c) && gripColumns(*this, c) > 0;
+        if (shareInside())
+            for (int ci = first; ci < last; ++ci)
+                grips += candidate(contacts[std::size_t(ci)]) && gripColumns(*this, contacts[std::size_t(ci)]) > 0;
         if (grips < 4) {
-            for (std::size_t ci = 0; ci < contacts.size(); ++ci) {
+            for (std::size_t ci = std::size_t(first); ci < std::size_t(last); ++ci) {
                 ContactData &c = contacts[ci];
                 if (!candidate(c)) continue;
                 c.depth = contactDepth(c);
                 if (unreached(c)) continue;
                 ContactPrep p;
-                const std::size_t dense = responseArena.size();
-                responseArena.resize(dense + gripColumns(*this, c), 0.0);
-                terms(ci, p, dense);
+                terms(ci, p, gripRoom(c));
                 if (warmStart(p, c)) prep.push_back(p);
             }
         } else {
             prepContact.clear();
             prepDense.clear();
-            std::size_t dense = responseArena.size();
-            for (std::size_t ci = 0; ci < contacts.size(); ++ci) {
+            for (std::size_t ci = std::size_t(first); ci < std::size_t(last); ++ci) {
                 if (!candidate(contacts[ci])) continue;
                 prepContact.push_back(int(ci));
-                prepDense.push_back(dense);
-                dense += gripColumns(*this, contacts[ci]);
+                prepDense.push_back(gripRoom(contacts[ci]));
             }
             const std::size_t count = prepContact.size();
             prep.resize(count);
-            responseArena.resize(dense, 0.0);
             constexpr std::size_t kBlock = 8;
             parallel((count + kBlock - 1) / kBlock, [&](std::size_t block) {
                 for (std::size_t k = block * kBlock, e = std::min(count, k + kBlock); k < e; ++k) {
@@ -476,23 +535,18 @@ namespace hf {
                     terms(std::size_t(prepContact[k]), prep[k], prepDense[k]);
                 }
             });
-            std::size_t rows = 0;
+            std::size_t swept = 0;
             for (std::size_t k = 0; k < count; ++k) {
                 ContactPrep &p = prep[k];
                 ContactData &c = contacts[std::size_t(prepContact[k])];
                 if (unreached(c) || !warmStart(p, c)) continue;
-                if (rows != k) prep[rows] = p;
-                ++rows;
+                if (swept != k) prep[swept] = p;
+                ++swept;
             }
-            prep.resize(rows);
+            prep.resize(swept);
         }
-
-        // The contacts came island by island, so the rows did too.
-        rowStart.assign(L + 1, 0);
-        for (const ContactPrep &p : prep) ++rowStart[std::size_t(contacts[std::size_t(p.contact)].island) + 1];
-        for (std::size_t i = 1; i <= L; ++i) rowStart[i] += rowStart[i - 1];
-        flushRuns(*this, false);
-        rowsOfKind[1] = int(prep.size());
+        flushRuns(*this, false, machineOrder.data() + machineStart[island],
+                  machineStart[island + 1] - machineStart[island]);
     }
 
     namespace {
@@ -600,24 +654,13 @@ namespace hf {
             }
         }
 
-        // One island's part of a pass: its rows, its springs, its machines.
-        struct IslandPart {
-            int rowBegin, rowEnd, springBegin, springEnd, machineBegin, machineCount;
-            bool machine;
-        };
-
-        IslandPart partOf(const World::Impl &I, std::size_t island) {
-            return {I.rowStart[island],          I.rowStart[island + 1],
-                    I.springStart[island],       I.springStart[island + 1],
-                    I.machineStart[island],      I.machineStart[island + 1] - I.machineStart[island],
-                    I.machineIsland[island] != 0};
-        }
-
     } // namespace
 
-    void World::Impl::prepareSprings() {
+    void World::Impl::prepareSprings(std::size_t island) {
+        Slice<SpringPrep> &springs = islandRows[island].springs;
         springs.clear();
-        for (const JointRef &r : looseSprings) {
+        for (int k : springsByIsland.of(island)) {
+            const JointRef &r = looseSprings[std::size_t(k)];
             const JointDesc &d = joints[r.joint].desc;
             const Group &a = groups[std::size_t(r.A.group)], &b = groups[std::size_t(r.B.group)];
             const Vec3 pA = a.c + a.q * r.A.anchor, pB = b.c + b.q * r.B.anchor;
@@ -642,11 +685,12 @@ namespace hf {
             if (!moves(a) && !moves(b)) continue;
             for (int mi : {machineOf(a), machineOf(b)}) {
                 if (mi < 0 || (sp.nb == 1 && sp.blocks[0].machine == mi)) continue;
-                Machine &m = machines[std::size_t(mi)].m;
+                MachineData &md = machines[std::size_t(mi)];
+                Machine &m = md.m;
                 const int n = m.dofs();
-                ContactBlock blk{mi, arena.size(), n};
-                arena.resize(blk.off + 2 * std::size_t(n), 0.0);
-                double *g = arena.data() + blk.off, *w = g + n;
+                ContactBlock blk{mi, md.arena.size(), n};
+                md.arena.resize(blk.off + 2 * std::size_t(n), 0.0);
+                double *g = md.arena.data() + blk.off, *w = g + n;
                 if (machineOf(a) == mi) m.art.addPointRow(a.link, pA, sp.n, 1.0, g);
                 if (machineOf(b) == mi) m.art.addPointRow(b.link, pB, sp.n, -1.0, g);
                 const double unheld = m.mobility(g, w);
@@ -659,20 +703,6 @@ namespace hf {
             if (!(sp.k + sp.gamma > 0.0)) continue;
             springs.push_back(sp);
         }
-
-        // Island by island, as the rows are.
-        const std::size_t L = std::size_t(islands);
-        springStart.assign(L + 1, 0);
-        const auto springIsland = [&](const SpringPrep &sp) {
-            const Group &a = groups[std::size_t(sp.a)];
-            return std::size_t(moves(a) ? a.island : groups[std::size_t(sp.b)].island);
-        };
-        for (const SpringPrep &sp : springs) ++springStart[springIsland(sp) + 1];
-        for (std::size_t i = 1; i <= L; ++i) springStart[i] += springStart[i - 1];
-        springOrder.resize(springs.size());
-        heads.assign(springStart.begin(), springStart.end() - 1);
-        for (std::size_t k = 0; k < springs.size(); ++k)
-            springOrder[std::size_t(heads[springIsland(springs[k])]++)] = int(k);
     }
 
     namespace {
@@ -684,8 +714,8 @@ namespace hf {
             if (machineOf(b) < 0) v -= dot(b.v + cross(b.w, sp.r2), sp.n);
             for (int k = 0; k < sp.nb; ++k) {
                 const ContactBlock &blk = sp.blocks[k];
-                const std::vector<double> &qd = I.machines[std::size_t(blk.machine)].m.art.qdot;
-                v += dot(I.arena.data() + blk.off, qd.data(), std::size_t(blk.n));
+                const MachineData &md = I.machines[std::size_t(blk.machine)];
+                v += dot(md.arena.data() + blk.off, md.m.art.qdot.data(), std::size_t(blk.n));
             }
             const double dl = (sp.target - v - sp.gamma * sp.lambda) / (sp.k + sp.gamma);
             sp.lambda += dl;
@@ -698,8 +728,8 @@ namespace hf {
                 b.w -= dl * sp.imR2n;
             }
             for (int k = 0; k < sp.nb; ++k) {
-                const ContactBlock &blk = sp.blocks[k];
-                I.machines[std::size_t(blk.machine)].m.applyContact(I.arena.data() + blk.off + std::size_t(blk.n), dl);
+                MachineData &md = I.machines[std::size_t(sp.blocks[k].machine)];
+                md.m.applyContact(md.arena.data() + sp.blocks[k].off + std::size_t(sp.blocks[k].n), dl);
             }
         }
 
@@ -707,120 +737,112 @@ namespace hf {
 
     // The biased sweeps. The proximal anchor is re-taken each outer pass, so the impulse bleed cancels at the fixed
     // point. A machine's capped drives and limits are swept in the same loop as the contacts that load them.
-    void World::Impl::solveContacts() {
-        eachIsland([&](std::size_t island) {
-            // Each pass its own islands; a rigid island's rows are its lean ones.
-            if ((machineIsland[island] != 0) != (pass == 0)) return;
-            if (!machineIsland[island]) {
-                solveRigidIsland(int(island));
-                return;
+    void World::Impl::solveContacts(std::size_t island) {
+        // A rigid island's rows are its lean ones.
+        if (!machineIsland[island]) {
+            solveRigidIsland(int(island));
+            rigidVelocitiesOut(island);
+            return;
+        }
+        IslandRows &rows = islandRows[island];
+        const int *island_machines = machineOrder.data() + machineStart[island];
+        const int machineCount = machineStart[island + 1] - machineStart[island];
+        const int iterations = std::max(1, settings.contactIterations);
+        const int outer = std::min(kProximalOuter, iterations);
+        const int inner = std::max(1, iterations / outer);
+        for (int o = 0; o < outer; ++o) {
+            for (ContactPrep &p : rows.prep)
+                if (!p.spring) p.refLn = contacts[std::size_t(p.contact)].ln;
+            for (int k = 0; k < inner; ++k) {
+                for (SpringPrep &sp : rows.springs) sweepSpring(*this, sp);
+                sweepRopes(rows, false);
+                if (!rows.grabs.empty()) sweepGrabs(rows);
+                for (ContactPrep &p : rows.prep) sweepContact(*this, p, false);
+                flushRuns(*this, false, island_machines, machineCount);
+                sweepBounded(*this, island_machines, machineCount);
             }
-            const IslandPart part = partOf(*this, island);
-            const int *island_machines = machineOrder.data() + part.machineBegin;
-            const int iterations = std::max(1, settings.contactIterations);
-            const int outer = std::min(kProximalOuter, iterations);
-            const int inner = std::max(1, iterations / outer);
-            for (int o = 0; o < outer; ++o) {
-                for (int r = part.rowBegin; r < part.rowEnd; ++r) {
-                    ContactPrep &p = prep[std::size_t(r)];
-                    if (!p.spring) p.refLn = contacts[std::size_t(p.contact)].ln;
-                }
-                for (int k = 0; k < inner; ++k) {
-                    for (int s = part.springBegin; s < part.springEnd; ++s)
-                        sweepSpring(*this, springs[std::size_t(springOrder[std::size_t(s)])]);
-                    sweepRopes(int(island), false);
-                    if (!grabPreps.empty()) sweepGrabs(int(island));
-                    for (int r = part.rowBegin; r < part.rowEnd; ++r) sweepContact(*this, prep[std::size_t(r)], false);
-                    flushRuns(*this, false, island_machines, part.machineCount);
-                    sweepBounded(*this, island_machines, part.machineCount);
-                }
-            }
-        });
-        if (pass == 1) rigidVelocitiesOut();
+        }
     }
 
     // After the integration, and nothing is integrated from it: drains the separating velocity the bias added, and
     // leaves impulses the next warm start can trust.
-    void World::Impl::relaxContacts() {
+    void World::Impl::relaxContacts(std::size_t island) {
+        // A rigid island's rows are its lean ones.
+        if (!machineIsland[island]) {
+            relaxRigidIsland(int(island));
+            rigidVelocitiesOut(island);
+            return;
+        }
         // A gap keeps what is left of it after the integration; anything touching is held to no approach at all.
-        updateTurned();
-        for (ContactPrep &p : prep) {
+        IslandRows &rows = islandRows[island];
+        for (ContactPrep &p : rows.prep) {
             const ContactData &c = contacts[std::size_t(p.contact)];
             p.vtarget = std::min(0.0, contactDepth(c) - sinkReach(c.in)) / h;
         }
-        eachIsland([&](std::size_t island) {
-            // Each pass its own islands; a rigid island's rows are its lean ones.
-            if ((machineIsland[island] != 0) != (pass == 0)) return;
-            if (!machineIsland[island]) {
-                relaxRigidIsland(int(island));
-                return;
-            }
-            const IslandPart part = partOf(*this, island);
-            const int *island_machines = machineOrder.data() + part.machineBegin;
-            for (int k = 0; k < kRelaxIterations; ++k) {
-                for (int r = part.rowBegin; r < part.rowEnd; ++r) sweepContact(*this, prep[std::size_t(r)], true);
-                flushRuns(*this, false, island_machines, part.machineCount);
-                sweepBounded(*this, island_machines, part.machineCount);
-            }
-        });
-        if (pass == 1) rigidVelocitiesOut();
+        const int *island_machines = machineOrder.data() + machineStart[island];
+        const int machineCount = machineStart[island + 1] - machineStart[island];
+        for (int k = 0; k < kRelaxIterations; ++k) {
+            for (ContactPrep &p : rows.prep) sweepContact(*this, p, true);
+            flushRuns(*this, false, island_machines, machineCount);
+            sweepBounded(*this, island_machines, machineCount);
+        }
     }
 
-    void World::Impl::solveContactPositions() {
-        eachIsland([&](std::size_t island) {
-            // Each pass its own islands; a rigid island's rows are its lean ones.
-            if ((machineIsland[island] != 0) != (pass == 0)) return;
-            if (!machineIsland[island]) {
-                rigidPositions(int(island));
-                return;
+    void World::Impl::solveContactPositions(std::size_t island) {
+        // A rigid island's rows are its lean ones.
+        if (!machineIsland[island]) {
+            rigidPositions(int(island));
+            rigidPositionsOut(island);
+            return;
+        }
+        IslandRows &rows = islandRows[island];
+        const int *island_machines = machineOrder.data() + machineStart[island];
+        const int machineCount = machineStart[island + 1] - machineStart[island];
+        for (int k = 0; k < kPositionIterations; ++k) {
+            // The ropes read their machines' pseudo-velocity directly: what the contacts pushed into it first.
+            if (!rows.ropes.empty()) {
+                flushRuns(*this, true, island_machines, machineCount);
+                sweepRopes(rows, true);
             }
-            const IslandPart part = partOf(*this, island);
-            const bool ropesHere = !ropeStart.empty() && ropeStart[island + 1] > ropeStart[island];
-            for (int k = 0; k < kPositionIterations; ++k) {
-                // The ropes read their machines' pseudo-velocity directly: what the contacts pushed into it first.
-                if (ropesHere) {
-                    flushRuns(*this, true, machineOrder.data() + part.machineBegin, part.machineCount);
-                    sweepRopes(int(island), true);
+            for (ContactPrep &p : rows.prep) {
+                if (p.posBias == 0.0) continue;
+                const ContactData &c = contacts[std::size_t(p.contact)];
+                const double dl = (p.posBias - rowVelocity(*this, p, c, true).n) / p.kn;
+                const double nl = std::max(0.0, p.pseudo + dl); // push only, like the velocity row
+                const double app = nl - p.pseudo;
+                p.pseudo = nl;
+                Group &a = groups[std::size_t(p.a)], &b = groups[std::size_t(p.b)];
+                if (p.writeA) {
+                    a.pv -= p.imA * app * c.n;
+                    a.pw -= app * p.imR1cn;
                 }
-                for (int r = part.rowBegin; r < part.rowEnd; ++r) {
-                    ContactPrep &p = prep[std::size_t(r)];
-                    if (p.posBias == 0.0) continue;
-                    const ContactData &c = contacts[std::size_t(p.contact)];
-                    const double dl = (p.posBias - rowVelocity(*this, p, c, true).n) / p.kn;
-                    const double nl = std::max(0.0, p.pseudo + dl); // push only, like the velocity row
-                    const double app = nl - p.pseudo;
-                    p.pseudo = nl;
-                    Group &a = groups[std::size_t(p.a)], &b = groups[std::size_t(p.b)];
-                    if (p.writeA) {
-                        a.pv -= p.imA * app * c.n;
-                        a.pw -= app * p.imR1cn;
-                    }
-                    if (p.writeB) {
-                        b.pv += p.imB * app * c.n;
-                        b.pw += app * p.imR2cn;
-                    }
-                    machineImpulse(*this, p, true, 1, &app);
+                if (p.writeB) {
+                    b.pv += p.imB * app * c.n;
+                    b.pw += app * p.imR2cn;
                 }
+                machineImpulse(*this, p, true, 1, &app);
             }
-        });
-        flushRuns(*this, true);
-        if (pass == 1) rigidPositionsOut();
+        }
+        flushRuns(*this, true, island_machines, machineCount);
     }
 
     // Once per step, after every sub-step: a bounce is a property of the impact, solved against the speed the pair
     // actually met at.
     void World::Impl::restitution() {
+        const std::size_t L = std::size_t(islands);
         for (int k = 0; k < kRestitutionIterations; ++k)
-            for (ContactPrep &p : prep) {
-                ContactData &c = contacts[std::size_t(p.contact)];
-                if (c.in.restitution <= 0.0 || compliant(c.in) || c.vnImpact > -kRestitutionMinSpeed || c.lnMax <= 0.0)
-                    continue;
-                const double vn = rowVelocity(*this, p, c, false).n;
-                const double lnn = std::max(0.0, c.ln + (-c.in.restitution * c.vnImpact - vn) / p.kn);
-                const double dn = lnn - c.ln;
-                c.ln = lnn;
-                apply(*this, p, c, dn, 0.0, 0.0);
-            }
+            for (std::size_t island = 0; island < L; ++island)
+                for (ContactPrep &p : islandRows[island].prep) {
+                    ContactData &c = contacts[std::size_t(p.contact)];
+                    if (c.in.restitution <= 0.0 || compliant(c.in) || c.vnImpact > -kRestitutionMinSpeed ||
+                        c.lnMax <= 0.0)
+                        continue;
+                    const double vn = rowVelocity(*this, p, c, false).n;
+                    const double lnn = std::max(0.0, c.ln + (-c.in.restitution * c.vnImpact - vn) / p.kn);
+                    const double dn = lnn - c.ln;
+                    c.ln = lnn;
+                    apply(*this, p, c, dn, 0.0, 0.0);
+                }
         flushRuns(*this, false);
         for (int k = 0; k < kRestitutionIterations; ++k)
             for (MachineData &md : machines)

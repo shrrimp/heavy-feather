@@ -96,19 +96,16 @@ namespace hf {
 
     // Each sub-step, the free bodies' grabs: soft rows along the world's axes toward the target, and about them toward
     // its orientation, their stiffness from the body's mass along each.
-    void World::Impl::prepareGrabs() {
+    void World::Impl::prepareGrabs(std::size_t island) {
+        Slice<GrabPrep> &grabPreps = islandRows[island].grabs;
         grabPreps.clear();
-        for (std::size_t gi = 0; gi < grabs.size(); ++gi) {
-            const GrabSlot &s = grabs[gi];
-            if (!s.alive) continue;
+        for (int gi : grabsByIsland.of(island)) {
+            const GrabSlot &s = grabs[std::size_t(gi)];
             const BodySlot *b = body(s.body);
-            if (!b || b->group < 0) continue;
             const Group &g = groups[std::size_t(b->group)];
-            if (!moves(g) || machineOf(g) >= 0) continue;
             GrabPrep p;
-            p.grab = int(gi);
+            p.grab = gi;
             p.group = b->group;
-            p.island = g.island;
             p.r = g.q * (b->offset + b->rot * s.local);
             p.invIw = g.invInertiaWorld();
             const Vec3 error = g.c + p.r - s.target;
@@ -129,9 +126,8 @@ namespace hf {
         }
     }
 
-    void World::Impl::sweepGrabs(int island) {
-        for (GrabPrep &p : grabPreps) {
-            if (p.island != island) continue;
+    void World::Impl::sweepGrabs(IslandRows &rows) {
+        for (GrabPrep &p : rows.grabs) {
             Group &g = groups[std::size_t(p.group)];
             const GrabDesc &d = grabs[std::size_t(p.grab)].desc;
             const Vec3 P = sweepRows(p.k, p.gamma, p.target, p.lambda, g.v + cross(g.w, p.r), d.maxForce * h);

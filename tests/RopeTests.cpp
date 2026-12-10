@@ -523,7 +523,8 @@ TEST_CASE("two boxes on a slack rope sleep apart; pulled taut, it wakes the slee
     const Vec3 half{0.25, 0.25, 0.25};
     const BodyId a = h.addBox(Vec3{0, 0.25, 0}, Quat{}, half, 50.0);
     const BodyId b = h.addBox(Vec3{3, 0.25, 0}, Quat{}, half, 5.0);
-    const RopeId r = rope(h.world, rigid(3.0), {on(h.world, a, Vec3{0.25, 0.25, 0}), on(h.world, b, Vec3{2.75, 0.25, 0})});
+    const RopeId r =
+        rope(h.world, rigid(3.0), {on(h.world, a, Vec3{0.25, 0.25, 0}), on(h.world, b, Vec3{2.75, 0.25, 0})});
     // The first slid to and fro across the rope's half metre of slack, never taking it up.
     for (int s = 0; s < 180; ++s) {
         h.world.setVelocity(a, Vec3{0, 0, (s / 30) % 2 ? -0.5 : 0.5}, Vec3{});
@@ -720,8 +721,13 @@ namespace {
 
     // A NaN in a swept rope's impulse, once its sweeps are done.
     void poisonRope(World::Impl &I, int substep, FaultPhase phase) {
-        if (phase != FaultPhase::Contacts || substep != 4 || I.ropePreps.empty()) return;
-        I.ropePreps[0].lambda = std::numeric_limits<double>::quiet_NaN();
+        if (phase != FaultPhase::Contacts || substep != 4) return;
+        for (std::size_t island = 0; island < std::size_t(I.islands); ++island) {
+            Slice<RopePrep> &ropes = I.islandRows[island].ropes;
+            if (ropes.empty()) continue;
+            ropes[0].lambda = std::numeric_limits<double>::quiet_NaN();
+            return;
+        }
     }
 
 } // namespace

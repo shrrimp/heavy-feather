@@ -85,90 +85,188 @@ namespace hf {
 
     } // namespace
 
-    // One sub-step of a pass: the machine islands', with their machines, springs and grabs; or the rigid islands'.
-    template <typename Laps>
-    void World::Impl::subStep(int i, int n, Laps &laps, StepProfile &profile) {
-#ifndef NDEBUG
-        checkStill(groups);
-#endif
+    namespace {
+
+        // A sub-step's phases, in order, and where each ends: the fault phase after it, and the lap it closes.
+        constexpr int kPhases = 7;
+        constexpr FaultPhase kPhaseEnds[kPhases] = {
+            FaultPhase::Internal,         FaultPhase::Contacts,  FaultPhase::AfterContacts, FaultPhase::Positions,
+            FaultPhase::ContactPositions, FaultPhase::Integrate, FaultPhase::Relax};
+        // Into machines, contacts, positions, integrate, relax; -1: the lap runs on.
+        constexpr int kPhaseLaps[kPhases] = {0, -1, 1, -1, 2, 3, 4};
+
+        double *lapOf(StepProfile &p, int lap) {
+            double *const laps[5] = {&p.machines, &p.contacts, &p.positions, &p.integrate, &p.relax};
+            return laps[lap];
+        }
+
+    } // namespace
+
+    // One phase of a sub-step for one island of this pass: a machine island's, with its machines, springs, ropes and
+    // grabs; or a rigid island's.
+    void World::Impl::phase(int which, std::size_t island, int i, int n) {
         const bool machinesPass = pass == 0;
-        const std::vector<int> &mine = passGroups[pass];
-        if (machinesPass) {
-            // At the top of sub-step i a moving target is i/n of the way along.
-            const double alpha = double(i) / double(n);
-            for (int mi : steppedMachines)
-                for (const JointRef &r : machines[std::size_t(mi)].joints) {
-                    JointSlot &j = joints[r.joint];
-                    j.targetEff = j.targetFrom + (j.targetTo - j.targetFrom) * alpha;
+        const std::span<const int> mine = passGroups[pass].of(island);
+        switch (which) {
+            case 0:
+                if (machinesPass) {
+                    // At the top of sub-step i a moving target is i/n of the way along.
+                    const double alpha = double(i) / double(n);
+                    eachMachineOf(island, [&](MachineData &md) {
+                        for (const JointRef &r : md.joints) {
+                            JointSlot &j = joints[r.joint];
+                            j.targetEff = j.targetFrom + (j.targetTo - j.targetFrom) * alpha;
+                        }
+                    });
                 }
+                for (int gi : mine) {
+                    Group &g = groups[std::size_t(gi)];
+                    if (!rigid(g)) continue;
+                    g.v += h * (g.invMass * g.force + g.gravityScale * settings.gravity);
+                    const double k = 1.0 / (1.0 + h * g.damping);
+                    g.v *= k;
+                    if (g.fixedRotation) {
+                        g.w = Vec3{}; // what the host wrote, or a rebuild shared out: the rows alone leave it at zero
+                        continue;
+                    }
+                    g.w += h * (g.invInertiaWorld() * g.torque);
+                    gyroscopic(g, h);
+                    g.w *= k;
+                }
+                updateTurned(island);
+                if (machinesPass) {
+                    measureRopes(island);
+                    measureBelts(island);
+                    eachMachineOf(island, [&](MachineData &md) { solveInternal(md); });
+                }
+                return;
+            case 1:
+                if (machinesPass) {
+                    prepareContacts(island);
+                    prepareSprings(island);
+                    prepareRopes(island);
+                    prepareGrabs(island);
+                } else {
+                    prepareRigidRows(island);
+                }
+                solveContacts(island);
+                return;
+            case 2:
+                if (!machinesPass) return;
+                recordGrips(island);
+                eachMachineOf(island, [&](MachineData &md) { afterContacts(md); });
+                afterRopes(island);
+                return;
+            case 3:
+                if (machinesPass) eachMachineOf(island, [&](MachineData &md) { solvePositions(md); });
+                return;
+            case 4:
+                solveContactPositions(island);
+                for (int gi : mine)
+                    if (rigid(groups[std::size_t(gi)]))
+                        clampCorrection(groups[std::size_t(gi)], h, settings.maxCorrection);
+                return;
+            case 5:
+                // What is kinematic first: a machine anchored on it is placed from where it is at the sub-step's end.
+                for (int gi : mine) {
+                    Group &g = groups[std::size_t(gi)];
+                    if (rigid(g)) integrateRigid(g, h);
+                    else if (g.kinematic) moveKinematic(g, double(i + 1) * h, i == n - 1);
+                }
+                if (machinesPass)
+                    eachMachineOf(island, [&](MachineData &md) {
+                        liveAnchors(md);
+                        integrate(md);
+                    });
+                return;
+            default:
+                updateTurned(island);
+                relaxContacts(island);
+                if (machinesPass) eachMachineOf(island, [&](MachineData &md) { writeVelocities(md); });
+                return;
         }
-        for (int gi : mine) {
+    }
+
+    // A kinematic group no one island reads moves with the pass, before the islands' part of each phase.
+    void World::Impl::loosePhase(int which, int i, int n) {
+        for (int gi : looseKinematic[pass]) {
             Group &g = groups[std::size_t(gi)];
-            if (!rigid(g)) continue;
-            g.v += h * (g.invMass * g.force + g.gravityScale * settings.gravity);
-            const double k = 1.0 / (1.0 + h * g.damping);
-            g.v *= k;
-            if (g.fixedRotation) {
-                g.w = Vec3{}; // what the host wrote, or a rebuild shared out: the rows alone leave it at zero
-                continue;
+            if (which == 5) moveKinematic(g, double(i + 1) * h, i == n - 1);
+            else if (which == 0 || which == kPhases - 1) g.turned = rotationVectorOf(g.q * conjugate(g.q0));
+        }
+    }
+
+    // Which island moves each group in each pass, and the order the islands are handed out in: the busiest first, so
+    // the last one taken is a light one.
+    void World::Impl::islandsOfPass() {
+        const std::size_t L = std::size_t(islands);
+        const auto passOf = [&](int island) { return machineIsland[std::size_t(island)] ? 0 : 1; };
+        kinematicOwner.assign(2 * groups.size(), -1);
+        const auto reads = [&](int group, int island) {
+            if (island < 0 || !groups[std::size_t(group)].kinematic) return;
+            int &owner = kinematicOwner[2 * std::size_t(group) + std::size_t(passOf(island))];
+            if (owner == -1) owner = island;
+            else if (owner != island) owner = -2;
+        };
+        for (const ContactData &c : contacts) {
+            reads(c.ga, c.island);
+            reads(c.gb, c.island);
+        }
+        for (int mi : steppedMachines) {
+            const MachineData &md = machines[std::size_t(mi)];
+            const int island = groups[std::size_t(md.groupOfLink[0])].island;
+            for (const Anchor &a : md.anchors) reads(a.group, island);
+            for (const JointRef &r : md.joints) {
+                reads(r.A.group, island);
+                reads(r.B.group, island);
             }
-            g.w += h * (g.invInertiaWorld() * g.torque);
-            gyroscopic(g, h);
-            g.w *= k;
         }
-        updateTurned();
-        if (machinesPass) {
-            measureRopes();
-            measureBelts();
-            eachIslandsMachines([&](MachineData &md) { solveInternal(md); });
+        for (const JointRef &r : looseSprings) {
+            const Group &a = groups[std::size_t(r.A.group)], &b = groups[std::size_t(r.B.group)];
+            int island = -1;
+            if (moves(a)) island = a.island;
+            else if (moves(b)) island = b.island;
+            reads(r.A.group, island);
+            reads(r.B.group, island);
         }
-        afterPhase(FaultPhase::Internal, i);
-        laps.lap(profile.machines);
+        for (int ri : steppedRopes)
+            for (const RopeBendState &b : ropes[std::size_t(ri)].bends) reads(b.group, ropes[std::size_t(ri)].island);
+        for (std::size_t island = 0; island < L; ++island)
+            for (int k : beltsByIsland.of(island))
+                for (const RopeBendState &b : belts[std::size_t(k)].bends) reads(b.group, int(island));
 
-        if (machinesPass) {
-            prepareContacts();
-            prepareSprings();
-            prepareRopes();
-            prepareGrabs();
-        } else {
-            prepareRigidRows();
-        }
-        solveContacts();
-        afterPhase(FaultPhase::Contacts, i);
-        if (machinesPass) {
-            recordGrips();
-            eachIslandsMachines([&](MachineData &md) { afterContacts(md); });
-            afterRopes();
-        }
-        afterPhase(FaultPhase::AfterContacts, i);
-        laps.lap(profile.contacts);
-
-        if (machinesPass) eachIslandsMachines([&](MachineData &md) { solvePositions(md); });
-        afterPhase(FaultPhase::Positions, i);
-        solveContactPositions();
-        for (int gi : mine)
-            if (rigid(groups[std::size_t(gi)])) clampCorrection(groups[std::size_t(gi)], h, settings.maxCorrection);
-        afterPhase(FaultPhase::ContactPositions, i);
-        laps.lap(profile.positions);
-
-        // What is kinematic first: a machine anchored on it is placed from where it is at the sub-step's end.
-        for (int gi : mine) {
-            Group &g = groups[std::size_t(gi)];
-            if (rigid(g)) integrateRigid(g, h);
-            else if (g.kinematic) moveKinematic(g, double(i + 1) * h, i == n - 1);
-        }
-        if (machinesPass)
-            eachIslandsMachines([&](MachineData &md) {
-                liveAnchors(md);
-                integrate(md);
+        for (int p = 0; p < 2; ++p) {
+            looseKinematic[p].clear();
+            kinematicShared[p] = false;
+            passGroups[p].build(L, steppedGroups.size(), [&](std::size_t k) {
+                const int gi = steppedGroups[k];
+                const Group &g = groups[std::size_t(gi)];
+                if (g.kinematic) return std::max(-1, kinematicOwner[2 * std::size_t(gi) + std::size_t(p)]);
+                return passOf(g.island) == p ? g.island : -1;
             });
-        afterPhase(FaultPhase::Integrate, i);
-        laps.lap(profile.integrate);
+            for (int &k : passGroups[p].order) k = steppedGroups[std::size_t(k)];
+            for (int gi : steppedGroups) {
+                if (!groups[std::size_t(gi)].kinematic) continue;
+                const int owner = kinematicOwner[2 * std::size_t(gi) + std::size_t(p)];
+                if (owner < 0) looseKinematic[p].push_back(gi);
+                kinematicShared[p] = kinematicShared[p] || owner == -2;
+            }
+        }
 
-        relaxContacts();
-        if (machinesPass) eachIslandsMachines([&](MachineData &md) { writeVelocities(md); });
-        afterPhase(FaultPhase::Relax, i);
-        laps.lap(profile.relax);
+        islandWeight.assign(L, 0.0);
+        for (std::size_t island = 0; island < L; ++island)
+            islandWeight[island] = double(contactStart[island + 1] - contactStart[island]);
+        for (int mi : steppedMachines) {
+            const MachineData &md = machines[std::size_t(mi)];
+            islandWeight[std::size_t(groups[std::size_t(md.groupOfLink[0])].island)] += double(md.m.art.links.size());
+        }
+        for (std::vector<int> &list : passIslands) list.clear();
+        for (std::size_t island = 0; island < L; ++island) passIslands[passOf(int(island))].push_back(int(island));
+        for (std::vector<int> &list : passIslands)
+            std::sort(list.begin(), list.end(), [&](int a, int b) {
+                const double wa = islandWeight[std::size_t(a)], wb = islandWeight[std::size_t(b)];
+                return wa != wb ? wa > wb : a < b;
+            });
     }
 
     void World::Impl::step(double dt) {
@@ -217,34 +315,87 @@ namespace hf {
         beginDrives(dt);
         beginContacts();
         // The two passes' groups: the machine islands', the rigid islands', the kinematic ones in both.
-        passGroups[0].clear();
-        passGroups[1].clear();
-        bool kind[2] = {false, false}; // a machine island, a rigid one
-        for (std::size_t island = 0; island < machineIsland.size(); ++island)
-            kind[machineIsland[island] ? 0 : 1] = true;
-        for (int gi : steppedGroups) {
-            const Group &g = groups[std::size_t(gi)];
-            if (g.kinematic) {
-                passGroups[0].push_back(gi);
-                passGroups[1].push_back(gi);
-            } else {
-                passGroups[machineIsland[std::size_t(g.island)] ? 0 : 1].push_back(gi);
-            }
-        }
+        islandsOfPass();
         laps.lap(profile.begin);
 
         const int substeps[2] = {n, settings.rigidSubsteps > 0 ? settings.rigidSubsteps : n};
         for (pass = 0; pass < 2; ++pass) {
-            if (!kind[pass]) continue;
-            h = dt / substeps[pass];
+            const std::vector<int> &mine = passIslands[pass];
+            if (mine.empty()) continue;
+            const int steps = substeps[pass];
+            h = dt / steps;
             // Each pass moves what is kinematic from where the step found it, at its own sub-steps.
-            for (int gi : passGroups[pass]) {
+            for (int gi : steppedGroups) {
                 Group &g = groups[std::size_t(gi)];
                 if (!g.kinematic) continue;
                 g.c = g.c0;
                 g.q = g.q0;
             }
-            for (int i = 0; i < substeps[pass]; ++i) subStep(i, substeps[pass], laps, profile);
+            // A belt no machine runs this step holds nothing.
+            if (pass == 0)
+                for (BeltSlot &b : belts)
+                    if (b.alive && b.machine < 0) b.grip.assign(b.guides.size(), 0.0);
+
+            // Two islands or more, each its whole pass on one thread, every sub-step: one share of the workers a
+            // pass rather than one a phase. Not when one island holds most of the work: its phases share theirs out
+            // better on their own. Nor when a kinematic body is read by two of them, which must see it move in step.
+            double total = 0.0, most = 0.0;
+            for (int island : mine) {
+                total += islandWeight[std::size_t(island)];
+                most = std::max(most, islandWeight[std::size_t(island)]);
+            }
+            const bool whole = parallel && mine.size() >= 2 && 2.0 * most <= total && !kinematicShared[pass] &&
+                               !testing::phaseHook && !settings.checkPhases;
+            if (whole) {
+                islandsShared = true;
+#ifndef NDEBUG
+                checkStill(groups);
+#endif
+                const bool timed = settings.profile;
+                for (int island : mine)
+                    std::fill(std::begin(islandRows[std::size_t(island)].laps),
+                              std::end(islandRows[std::size_t(island)].laps), 0.0);
+                parallel(mine.size(), [&](std::size_t k) {
+                    const std::size_t island = std::size_t(mine[k]);
+                    IslandRows &rows = islandRows[island];
+                    Laps own(timed);
+                    for (int i = 0; i < steps; ++i)
+                        for (int w = 0; w < kPhases; ++w) {
+                            phase(w, island, i, steps);
+                            if (kPhaseLaps[w] >= 0) own.lap(rows.laps[kPhaseLaps[w]]);
+                        }
+                });
+                for (int gi : looseKinematic[pass]) {
+                    Group &g = groups[std::size_t(gi)];
+                    moveKinematic(g, dt, true);
+                    g.turned = rotationVectorOf(g.q * conjugate(g.q0));
+                }
+                islandsShared = false;
+                // The pass's time, shared out as the islands spent theirs.
+                double took = 0.0, spent[5] = {}, spentAll = 0.0;
+                laps.lap(took);
+                for (int island : mine)
+                    for (int l = 0; l < 5; ++l) spent[l] += islandRows[std::size_t(island)].laps[l];
+                for (double t : spent) spentAll += t;
+                for (int l = 0; l < 5; ++l) {
+                    if (spentAll > 0.0) *lapOf(profile, l) += took * spent[l] / spentAll;
+                    else if (l == 0) profile.machines += took;
+                }
+                continue;
+            }
+            islandsShared = sideBySide && parallel;
+            for (int i = 0; i < steps; ++i) {
+#ifndef NDEBUG
+                checkStill(groups);
+#endif
+                for (int w = 0; w < kPhases; ++w) {
+                    loosePhase(w, i, steps);
+                    eachIslandOf(mine, [&](std::size_t island) { phase(w, island, i, steps); });
+                    afterPhase(kPhaseEnds[w], i);
+                    if (kPhaseLaps[w] >= 0) laps.lap(*lapOf(profile, kPhaseLaps[w]));
+                }
+            }
+            islandsShared = false;
         }
         pass = 0;
         h = dt / n;
@@ -279,9 +430,14 @@ namespace hf {
         stats.groupRebuilds = groupRebuilds;
         stats.machineRebuilds = machineRebuilds;
         rejected = groupRebuilds = machineRebuilds = 0;
+        rowsOfKind[0] = rowsOfKind[1] = 0;
+        for (std::size_t island = 0; island < std::size_t(islands); ++island) {
+            if (machineIsland[island]) rowsOfKind[1] += int(islandRows[island].prep.size());
+            else rowsOfKind[0] += islandRows[island].rigidRows;
+        }
         stats.rigidRows = rowsOfKind[0];
         stats.machineRows = rowsOfKind[1];
-        stats.contacts = int(prep.size()) + rowsOfKind[0];
+        stats.contacts = rowsOfKind[1] + rowsOfKind[0];
         for (int ri : steppedRopes) {
             stats.ropeRows += ropes[std::size_t(ri)].machine >= 0;
             stats.sweptRopes += ropes[std::size_t(ri)].machine == -1;
