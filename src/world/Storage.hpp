@@ -36,6 +36,8 @@ namespace hf {
         // Asleep, it isn't stepped until something wakes it. Carried across steps, and across machine rebuilds.
         bool asleep = false, wakeNext = false;
         int stillSteps = 0;
+        bool stirred = false;  // in World::Impl::stirred
+        bool flipped = false;  // in World::Impl::flips since the last step ended
         bool reshaped = false; // until the next step: whatever its contacts then touch wakes
         int faultStreak = 0;   // consecutive steps its island has been put back
 
@@ -199,14 +201,6 @@ namespace hf {
     // The joints that turn about one axis: what a belt's guide may be.
     inline bool turns(JointType t) {
         return t == JointType::Hinge || t == JointType::Motor || t == JointType::AngularSpring || t == JointType::Servo;
-    }
-
-    inline void wakeUp(BodySlot &b) {
-        b.asleep = false;
-        b.stillSteps = 0;
-    }
-    inline void wakeUp(BodySlot *b) {
-        if (b) wakeUp(*b);
     }
 
     // m or rad: within this of its target a position drive only nudges itself back; beyond, it travels at its speed.

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <span>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -163,4 +164,45 @@ TEST_CASE("material built into a sleeper pushes it out once the host says so") {
     h.world.reshaped(wall);
     run(h, 1.0);
     CHECK_MESSAGE(h.world.position(b).x > 0.04, "the new contact wakes it, and it's pushed clear");
+}
+
+TEST_CASE("a body that falls asleep or wakes is listed until the step after next ends") {
+    host::Host h;
+    const BodyId b = box(h, Vec3{0, 0.3, 0});
+    const auto listed = [&] {
+        const std::span<const BodyId> changes = h.world.sleepChanges();
+        return std::count(changes.begin(), changes.end(), b);
+    };
+    bool fell = false;
+    for (int i = 0; i < 240 && !fell; ++i) {
+        h.step(kDt);
+        fell = h.world.asleep(b);
+    }
+    REQUIRE(fell);
+    CHECK_MESSAGE(listed() == 1, "the step it fell asleep in lists it");
+    h.step(kDt);
+    CHECK_MESSAGE(listed() == 0, "a step that changed nothing lists nothing");
+
+    h.world.applyForce(b, Vec3{3000, 0, 0}, h.world.position(b));
+    CHECK_MESSAGE(listed() == 1, "a push wakes it at once, and it is listed at once");
+    h.step(kDt);
+    CHECK_MESSAGE(listed() == 1, "the step after the push still lists it");
+    h.step(kDt);
+    CHECK_MESSAGE(listed() == 0, "awake all through the next step, it is listed no more");
+}
+
+TEST_CASE("a sleeping stack beside a moving body is only gone through where the moving body reaches") {
+    host::Host h;
+    std::vector<BodyId> stack;
+    for (int i = 0; i < 6; ++i) stack.push_back(box(h, Vec3{0, 0.25 + 0.5 * i, 0}));
+    const BodyId far = box(h, Vec3{20, 0.25, 0});
+    run(h, 3.0);
+    for (BodyId b : stack) REQUIRE(h.world.asleep(b));
+    REQUIRE(h.world.asleep(far));
+
+    h.world.applyForce(far, Vec3{0, 0, 3000}, h.world.position(far));
+    h.step(kDt);
+    CHECK_MESSAGE(h.world.stats().stepped == 1, "only the box pushed is stepped, alone in its island");
+    CHECK_MESSAGE(h.world.stats().islands == 1, "one island");
+    CHECK_MESSAGE(h.world.stats().asleep == 6, "the stack sleeps on");
 }

@@ -67,12 +67,12 @@ namespace hf {
             faultSites.push_back({island, group});
         };
 
-        for (std::size_t gi = 0; gi < groups.size(); ++gi) {
-            const Group &g = groups[gi];
+        for (int gi : steppedGroups) {
+            const Group &g = groups[std::size_t(gi)];
             if (!moves(g) || faulted(g)) continue;
-            if (!finite(g)) fault(g.island, FaultKind::NonFinite, int(gi), BodyId{}, machineOf(g));
+            if (!finite(g)) fault(g.island, FaultKind::NonFinite, gi, BodyId{}, machineOf(g));
             else if (end && length(g.v) + length(g.w) * g.radius > settings.faultSpeed)
-                fault(g.island, FaultKind::Speed, int(gi), BodyId{}, machineOf(g));
+                fault(g.island, FaultKind::Speed, gi, BodyId{}, machineOf(g));
         }
         for (std::size_t mi = 0; mi < machines.size(); ++mi) {
             const MachineData &md = machines[mi];

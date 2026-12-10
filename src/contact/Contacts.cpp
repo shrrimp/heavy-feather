@@ -58,19 +58,7 @@ namespace hf {
             g.c0 = g.c;
             g.q0 = g.q;
         }
-        // A contact the world kept that the flood reached joins the solve, warm with its own impulses.
-        std::size_t still = 0;
-        for (std::size_t i = 0; i < kept.size(); ++i) {
-            const ContactData &c = kept[i];
-            if (moves(groups[std::size_t(body(c.in.a)->group)]) || moves(groups[std::size_t(body(c.in.b)->group)])) {
-                contacts.push_back(c);
-                contacts.back().fromKept = true;
-            } else {
-                if (still != i) kept[still] = c;
-                ++still;
-            }
-        }
-        kept.resize(still);
+        takeKept();
         newlyKept.clear();
         // What the world keeps is what the host handed once: room for as many as it has ever handed, made as the
         // host hands more, so a pile falling asleep allocates nothing as its contacts move into the world's keeping.
@@ -79,6 +67,12 @@ namespace hf {
         if (kept.capacity() < room) kept.reserve(room);
         if (keptScratch.capacity() < room) keptScratch.reserve(room);
         if (keptPairs.capacity() < room) keptPairs.reserve(room);
+        if (keptAt.capacity() < 2 * room) keptAt.reserve(2 * room);
+        if (pending.capacity() < 2 * room) pending.reserve(2 * room);
+        if (keptLink.capacity() < room) {
+            keptLink.reserve(room);
+            keptLinkStep.reserve(room);
+        }
 
         // A gap starts cold: replaying an impulse across it would pull the pair together. So does a pair the host
         // moved: what pushed it where it was doesn't push it where it is.
@@ -132,9 +126,9 @@ namespace hf {
 
         // Support travels one contact per iteration, so contacts are solved from the ground up: by how many contacts
         // separate them from something static. A counting sort, so equal depths keep the host's order.
-        groupDepth.assign(groups.size(), 1 << 30);
-        for (std::size_t g = 0; g < groups.size(); ++g)
-            if (!moves(groups[g])) groupDepth[g] = 0;
+        if (groupDepth.size() < groups.size()) groupDepth.resize(groups.size());
+        for (const ContactData &c : contacts)
+            for (int g : {c.ga, c.gb}) groupDepth[std::size_t(g)] = moves(groups[std::size_t(g)]) ? 1 << 30 : 0;
         for (bool changed = true; changed;) {
             changed = false;
             for (const ContactData &c : contacts) {
@@ -268,6 +262,28 @@ namespace hf {
         }
     }
 
+    // A contact the world kept that the flood reached joins the solve, warm with its own impulses: one on a moving
+    // group's body.
+    void World::Impl::takeKept() {
+        pending.clear();
+        if (!kept.empty() && !steppedGroups.empty()) {
+            indexKept();
+            for (int g : steppedGroups) {
+                if (!moves(groups[std::size_t(g)])) continue;
+                for (std::uint32_t m : membersOf(g))
+                    if (std::size_t(m) + 1 < keptStart.size())
+                        for (int e = keptStart[m]; e < keptStart[m + 1]; ++e) pending.push_back(keptAt[std::size_t(e)]);
+            }
+            std::sort(pending.begin(), pending.end());
+            pending.erase(std::unique(pending.begin(), pending.end()), pending.end());
+        }
+        for (int i : pending) {
+            contacts.push_back(kept[std::size_t(i)]);
+            contacts.back().fromKept = true;
+        }
+        dropKept();
+    }
+
     // Once the step is done: a contact whose ends are all asleep or static now stays in the world, with its impulses,
     // until one of them wakes or the host hands the pair again. The host need only hand pairs with an awake end.
     void World::Impl::keepResting() {
@@ -300,6 +316,7 @@ namespace hf {
         }
         keptScratch.resize(k);
         kept.swap(keptScratch);
+        keptIndexed = false;
         newlyKept.clear();
     }
 

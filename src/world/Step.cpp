@@ -201,7 +201,8 @@ namespace hf {
     void World::Impl::islandsOfPass() {
         const std::size_t L = std::size_t(islands);
         const auto passOf = [&](int island) { return machineIsland[std::size_t(island)] ? 0 : 1; };
-        kinematicOwner.assign(2 * groups.size(), -1);
+        kinematicOwner.resize(2 * groups.size());
+        for (int g : kinematicGroups) kinematicOwner[2 * std::size_t(g)] = kinematicOwner[2 * std::size_t(g) + 1] = -1;
         const auto reads = [&](int group, int island) {
             if (island < 0 || !groups[std::size_t(group)].kinematic) return;
             int &owner = kinematicOwner[2 * std::size_t(group) + std::size_t(passOf(island))];
@@ -277,8 +278,14 @@ namespace hf {
         pushesFresh = false;
         StepProfile profile;
         Laps laps(settings.profile);
+        flips.erase(flips.begin(), flips.begin() + long(flipsCut));
+        flipsCut = 0;
 
         build();
+        wholeStep = everything || !settings.sleeping;
+        if (everything) refreshEverything();
+        if (everything || unitsStale) refreshUnits();
+        everything = false;
         // A machine the host moved starts its rows cold.
         for (std::uint32_t i : written) {
             const BodySlot &b = bodies[i];
@@ -423,6 +430,9 @@ namespace hf {
         endSleep();
         keepResting();
         endStepBodies();
+        lastReached.assign(reachedGroups.begin(), reachedGroups.end());
+        for (const BodyId &id : flips) bodies[id.index].flipped = false;
+        flipsCut = flips.size();
 
         stats = WorldStats{};
         stats.faults = int(faults.size());
@@ -452,13 +462,19 @@ namespace hf {
             stats.lcpPivots += md.m.stats.lcpPivots;
             stats.lcpFallbacks += md.m.stats.lcpFallbacks;
         }
-        for (BodySlot &b : bodies) {
-            if (!b.alive) continue;
-            const Group &g = groups[std::size_t(b.group)];
-            stats.stepped += moves(g);
-            stats.asleep += b.asleep;
-            if (moves(g) && !faulted(g)) b.faultStreak = 0;
+        for (int gi : steppedGroups) {
+            const Group &g = groups[std::size_t(gi)];
+            if (!moves(g)) continue;
+            stats.stepped += int(membersOf(gi).size());
+            if (faulted(g)) continue;
+            for (std::uint32_t i : membersOf(gi)) bodies[i].faultStreak = 0;
         }
+        stats.asleep = asleepCount;
+#ifndef NDEBUG
+        int asleep = 0;
+        for (const BodySlot &b : bodies) asleep += b.alive && b.asleep;
+        assert(asleep == asleepCount);
+#endif
         stats.islands = islands;
         stats.settled = settledBodies;
         laps.lap(profile.end);

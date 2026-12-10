@@ -11,8 +11,8 @@ namespace hf {
     namespace {
 
         void wakeEnds(World::Impl &I, const JointDesc &d) {
-            wakeUp(I.body(d.a));
-            wakeUp(I.body(d.b));
+            I.wakeUp(I.body(d.a));
+            I.wakeUp(I.body(d.b));
         }
 
         bool attachable(const World::Impl &I, const JointDesc &d) {
@@ -113,7 +113,9 @@ namespace hf {
 
     void World::setSettings(const WorldSettings &settings) {
         impl_->settings = settings;
-        for (BodySlot &b : impl_->bodies) wakeUp(&b);
+        for (BodySlot &b : impl_->bodies)
+            if (b.alive) impl_->wakeUp(b);
+        impl_->everything = true;
     }
 
     BodySlot *World::Impl::body(BodyId id) {
@@ -149,6 +151,8 @@ namespace hf {
         fresh.generation = b.generation;
         fresh.listed = b.listed;
         fresh.forced = b.forced;
+        fresh.stirred = b.stirred;
+        fresh.flipped = b.flipped;
         b = fresh;
         // Inside the world a body is placed by its centre of mass: the origin is only how the host sees it.
         b.desc = desc;
@@ -158,6 +162,7 @@ namespace hf {
         b.alive = true;
         // A body alone is a group of its own, made in place: nothing else is rebuilt for it.
         if (!I.dirty) I.addGroup(b);
+        I.everything = true;
         return {index, b.generation};
     }
 
@@ -192,10 +197,14 @@ namespace hf {
         } else {
             I.dirty = true;
         }
+        if (b->asleep) --I.asleepCount;
+        b->asleep = false;
         b->alive = false;
         ++b->generation;
         b->group = -1;
         I.freeBodies.push_back(id.index);
+        I.removedBodies.push_back(id.index);
+        I.everything = true;
     }
 
     bool World::contains(BodyId id) const { return impl_->body(id) != nullptr; }
@@ -204,6 +213,8 @@ namespace hf {
         const BodySlot *b = impl_->body(id);
         return b && b->asleep;
     }
+
+    std::span<const BodyId> World::sleepChanges() const { return impl_->flips; }
 
     Settling World::settling(BodyId id) const {
         const Impl &I = *impl_;
@@ -222,15 +233,15 @@ namespace hf {
                 .waiting = s.waiting};
     }
 
-    void World::wake(BodyId id) { wakeUp(impl_->body(id)); }
+    void World::wake(BodyId id) { impl_->wakeUp(impl_->body(id)); }
 
     void World::reshaped(BodyId id) {
         BodySlot *b = impl_->body(id);
         if (!b) return;
-        wakeUp(b);
+        impl_->wakeUp(b);
         impl_->wakePartners(id);
+        if (!b->reshaped) impl_->reshapedBodies.push_back(id.index);
         b->reshaped = true;
-        impl_->reshapedAny = true;
     }
 
     Vec3 World::position(BodyId id) const {
@@ -291,7 +302,7 @@ namespace hf {
         b->desc.inertia = inertia;
         if (centerOfMass != b->desc.centerOfMass) impl_->moveCenterOfMass(*b, centerOfMass);
         impl_->bodyMassChanged(*b);
-        wakeUp(b);
+        impl_->wakeUp(b);
         impl_->wakePartners(id);
         return true;
     }
@@ -300,7 +311,7 @@ namespace hf {
         BodySlot *b = impl_->body(id);
         if (!b || b->desc.isStatic == isStatic) return;
         b->desc.isStatic = isStatic;
-        wakeUp(b);
+        impl_->wakeUp(b);
         if (!b->kinematic) impl_->bodyMassChanged(*b);
     }
 
@@ -309,7 +320,7 @@ namespace hf {
         if (!b || b->desc.fixedRotation == fixed) return;
         b->desc.fixedRotation = fixed;
         b->desc.angularVelocity = Vec3{};
-        wakeUp(b);
+        impl_->wakeUp(b);
         impl_->bodyMassChanged(*b);
     }
 
@@ -319,7 +330,7 @@ namespace hf {
         if (!std::isfinite(scale)) return impl_->reject(false);
         if (b->desc.gravityScale != scale) {
             b->desc.gravityScale = scale;
-            wakeUp(b);
+            impl_->wakeUp(b);
             impl_->bodyMassChanged(*b);
         }
         return true;
@@ -331,7 +342,7 @@ namespace hf {
         if (std::isnan(rate) || rate < 0.0) return impl_->reject(false);
         if (b->desc.damping != rate) {
             b->desc.damping = rate;
-            wakeUp(b);
+            impl_->wakeUp(b);
             impl_->bodyMassChanged(*b);
         }
         return true;
@@ -350,7 +361,7 @@ namespace hf {
         const bool moves =
             length(position - this->position(id)) > 1e-9 || std::fabs(dot(qb, this->orientation(id))) < 1.0 - 1e-12;
         if (moves) {
-            wakeUp(b);
+            impl_->wakeUp(b);
             I.wakePartners(id);
         }
         I.noteWritten(*b);
@@ -377,7 +388,7 @@ namespace hf {
         if (!b) return false;
         if (!finite(velocity) || !finite(angularVelocity)) return impl_->reject(false);
         if (length(velocity - this->velocity(id)) > 1e-9 || length(angularVelocity - this->angularVelocity(id)) > 1e-9)
-            wakeUp(b);
+            impl_->wakeUp(b);
         b->desc.velocity = velocity;
         b->desc.angularVelocity = angularVelocity;
         b->velocityWritten = true;
@@ -395,7 +406,7 @@ namespace hf {
         BodySlot *b = impl_->body(id);
         if (!b) return false;
         if (!finite(force) || !finite(point)) return impl_->reject(false);
-        if (force != Vec3{}) wakeUp(b);
+        if (force != Vec3{}) impl_->wakeUp(b);
         b->force += force;
         b->torque += cross(point - centerOfMass(id), force);
         if (!b->forced) {
@@ -409,7 +420,7 @@ namespace hf {
         BodySlot *b = impl_->body(id);
         if (!b) return false;
         if (!finite(torque)) return impl_->reject(false);
-        if (torque != Vec3{}) wakeUp(b);
+        if (torque != Vec3{}) impl_->wakeUp(b);
         b->torque += torque;
         if (!b->forced) {
             b->forced = true;

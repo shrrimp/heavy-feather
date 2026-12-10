@@ -24,8 +24,10 @@ namespace hf {
             rebuildGroups();
             buildMachines();
             dirty = false;
+            unitsStale = true;
         } else if (!touched.empty() || !touchedMachines.empty()) {
             buildMachines();
+            unitsStale = true;
         }
     }
 
@@ -71,8 +73,8 @@ namespace hf {
             const bool moved = (a && a->group >= 0 && mark[std::size_t(a->group)]) ||
                                (b && b->group >= 0 && mark[std::size_t(b->group)]);
             if (!moved) continue;
-            if (a) a->wakeNext = true;
-            if (b) b->wakeNext = true;
+            if (a) wakeNextStep(*a);
+            if (b) wakeNextStep(*b);
         }
     }
 
@@ -131,8 +133,8 @@ namespace hf {
 
     // Where each kinematic group has to be once the step is done, and the velocity that takes it there.
     void World::Impl::beginKinematic(double dt) {
-        for (Group &g : groups) {
-            if (!g.kinematic) continue;
+        for (int gi : kinematicGroups) {
+            Group &g = groups[std::size_t(gi)];
             g.targetC = g.c;
             g.targetQ = g.q;
         }
@@ -149,8 +151,8 @@ namespace hf {
                 g.targetQ = normalize(rotationVector(dt * w) * g.q);
             }
         }
-        for (Group &g : groups) {
-            if (!g.kinematic) continue;
+        for (int gi : kinematicGroups) {
+            Group &g = groups[std::size_t(gi)];
             g.v = (g.targetC - g.c) / dt;
             g.w = rotationVectorOf(g.targetQ * conjugate(g.q)) / dt;
         }
@@ -169,12 +171,22 @@ namespace hf {
 
     void World::Impl::endStepBodies() {
         movedBodies.clear();
-        for (std::size_t i = 0; i < bodies.size(); ++i) {
-            const BodySlot &b = bodies[i];
-            if (!b.alive) continue;
-            const Group &g = groups[std::size_t(b.group)];
-            if ((moves(g) || g.kinematic) && (g.c != g.c0 || g.q != g.q0))
-                movedBodies.push_back({std::uint32_t(i), b.generation});
+        const auto moved = [&](const Group &g) { return (moves(g) || g.kinematic) && (g.c != g.c0 || g.q != g.q0); };
+        // Most of the world stepped, it is quicker gone through in order than sorted.
+        std::size_t stepped = 0;
+        for (int gi : steppedGroups) stepped += membersOf(gi).size();
+        if (8 * stepped > bodies.size()) {
+            for (std::size_t i = 0; i < bodies.size(); ++i) {
+                const BodySlot &b = bodies[i];
+                if (b.alive && moved(groups[std::size_t(b.group)]))
+                    movedBodies.push_back({std::uint32_t(i), b.generation});
+            }
+        } else {
+            for (int gi : steppedGroups)
+                if (moved(groups[std::size_t(gi)]))
+                    for (std::uint32_t i : membersOf(gi)) movedBodies.push_back({i, bodies[i].generation});
+            std::sort(movedBodies.begin(), movedBodies.end(),
+                      [](const BodyId &x, const BodyId &y) { return x.index < y.index; });
         }
         for (std::uint32_t i : written) {
             BodySlot &b = bodies[i];
@@ -252,7 +264,7 @@ namespace hf {
             I.bodyState(m, c, q, m.desc.velocity, m.desc.angularVelocity);
             m.velocityWritten = true;
             I.noteWritten(m);
-            wakeUp(m);
+            I.wakeUp(m);
         }
         return true;
     }
@@ -272,9 +284,10 @@ namespace hf {
             if (!m.alive || m.group != b->group) continue;
             m.kinematic = on;
             isStatic = isStatic || m.desc.isStatic || !(m.desc.mass > 0.0);
-            wakeUp(m);
+            I.wakeUp(m);
         }
         I.wakePartners(id);
+        I.everything = true;
         g.kinematic = on;
         if (on) {
             g.isStatic = true;

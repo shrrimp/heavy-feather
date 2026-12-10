@@ -64,7 +64,7 @@ namespace hf {
         I.bodyState(*b, c, q, v, w);
         g.target = c + q * g.local;
         g.targetRot = q;
-        wakeUp(*b);
+        I.wakeUp(*b);
         return {index, generation};
     }
 
@@ -79,7 +79,7 @@ namespace hf {
             g.targetRot = normalize(*orientation);
             g.turns = true;
         }
-        if (BodySlot *b = I.body(g.body)) wakeUp(*b);
+        if (BodySlot *b = I.body(g.body)) I.wakeUp(*b);
         return true;
     }
 
@@ -88,7 +88,7 @@ namespace hf {
         if (id.index >= I.grabs.size() || !I.grabs[id.index].alive || I.grabs[id.index].generation != id.generation)
             return;
         GrabSlot &g = I.grabs[id.index];
-        if (BodySlot *b = I.body(g.body)) wakeUp(*b);
+        if (BodySlot *b = I.body(g.body)) I.wakeUp(*b);
         g.alive = false;
         ++g.generation;
         I.freeGrabs.push_back(id.index);

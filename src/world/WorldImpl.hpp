@@ -461,11 +461,58 @@ namespace hf {
         std::vector<std::uint8_t> groupMark;
 
         std::uint64_t stepCount = 0;
-        bool reshapedAny = false;
+        std::vector<std::uint32_t> reshapedBodies;
         std::vector<SleepLink> sleepLinks;
         std::vector<Touch> touches, touchScratch;
-        std::vector<int> linkStart, linkOf, floodDepth, floodQueue, unitOf, unitSteps, islandOf;
+        std::vector<int> floodDepth, floodQueue, unitSteps, islandOf;
         int islands = 0;
+
+        // Sleep.cpp: a step goes through what is awake, what was stirred since and what they reach, so a world asleep
+        // costs next to nothing. Something changed wholesale, a body, a group or a flag, and the next step goes through
+        // every body and group instead.
+        bool everything = true;
+        bool wholeStep = true;                    // this step's: everything, or nothing sleeps
+        std::vector<std::uint32_t> stirred;       // woken, or to wake next step, since a step last looked
+        std::vector<std::uint32_t> removedBodies; // since the last step: their kept contacts go
+        std::vector<int> lastReached;             // the groups the last step reached, ascending
+        std::vector<int> seedGroups, reachedGroups, kinematicGroups, steppedUnits, pending;
+        std::vector<int> memberStart; // each group's bodies, from memberStart[g] in memberOf
+        std::vector<std::uint32_t> memberOf;
+        std::vector<int> keptStart, keptAt, jointStart, jointAt; // each body's kept contacts and joints, by index
+        bool keptIndexed = false, jointsIndexed = false;
+        // The flood's links: a group's, once it is reached, from linkFrom[g] to linkTo[g] in floodLinks. Those made
+        // whole each step come first in sleepLinks, the ropes' and belts' from ropeLinksFrom, each group's from
+        // cheapStart[g] in cheapAt.
+        std::vector<int> floodLinks, linkFrom, linkTo, cheapStart, cheapAt;
+        std::vector<std::pair<std::uint64_t, int>> linkOrder;
+        std::vector<std::uint64_t> keptLinkStep, jointLinkStep; // the step each kept contact's and joint's link was made
+        std::vector<int> keptLink, jointLink;
+        std::size_t ropeLinksFrom = 0;
+        bool everyLink = false; // this step's links all made at once
+        // World::sleepChanges; from flipsCut on, those since the last step ended.
+        std::vector<BodyId> flips;
+        std::size_t flipsCut = 0;
+        int asleepCount = 0;
+        void wakeUp(BodySlot &b);
+        void wakeUp(BodySlot *b) {
+            if (b) wakeUp(*b);
+        }
+        void wakeNextStep(BodySlot &b);
+        void setAsleep(BodySlot &b, bool asleep);
+        void stir(BodySlot &b);
+        // Each group's unit, a group or a whole machine, as Sleep.cpp counts them: -1 for a static one.
+        std::vector<int> units;
+        bool unitsStale = true;
+        void refreshUnits();
+        int unitOf(int group) const { return units[std::size_t(group)]; }
+        std::span<const std::uint32_t> membersOf(int group) const {
+            return {memberOf.data() + memberStart[std::size_t(group)],
+                    std::size_t(memberStart[std::size_t(group) + 1] - memberStart[std::size_t(group)])};
+        }
+        void refreshEverything(); // members and kinematic groups, after everything changed
+        void indexKept();
+        void indexJoints();
+        void dropKept(); // the kept contacts in pending, ascending
         // The host's workers, and whether this step's islands are many and busy enough to share them out.
         World::Parallel parallel;
         bool sideBySide = false;
@@ -579,6 +626,7 @@ namespace hf {
 
         // Contacts.cpp
         void beginContacts();
+        void takeKept(); // the kept contacts the flood reached, into the step's
         void contactRows(MachineData &md);               // its direct contacts' velocity rows, beside its joints'
         void contactPositionRows(MachineData &md);       // and their position rows
         void recordContacts(MachineData &md);            // their answers, back into the contacts
@@ -684,6 +732,7 @@ namespace hf {
         void beginSleep();            // who is stepped: the awake, and what they reach
         void endSleep();              // who falls asleep, and who lost the support they slept on
         void wakePartners(BodyId id); // whatever it touched lately
+        void groupLinks(int group);   // its links, in the order they were made, into floodLinks
 
         // Step.cpp
         void step(double dt);

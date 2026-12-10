@@ -72,30 +72,51 @@ namespace hf {
         }
 
         void wakeNext(World::Impl &I, std::uint64_t key) {
-            if (BodySlot *b = I.body(idOf(key))) b->wakeNext = true;
+            if (BodySlot *b = I.body(idOf(key))) I.wakeNextStep(*b);
+        }
+
+        // A link between two dynamic groups, or one moving kinematic one: false for anything else.
+        bool addLink(World::Impl &I, const BodySlot *a, const BodySlot *b, SleepLink l) {
+            if (!a || !b || a->group == b->group) return false;
+            const Group &ga = I.groups[std::size_t(a->group)], &gb = I.groups[std::size_t(b->group)];
+            if ((ga.isStatic && !sweeping(ga)) || (gb.isStatic && !sweeping(gb))) return false;
+            l.a = a->group;
+            l.b = b->group;
+            I.sleepLinks.push_back(l);
+            return true;
         }
 
         // Stepped this step: the awake; one hop more to a sleeper an awake body is closing on, as it's about to be
-        // hit; then along every link that carries force, a few contacts deep but through any number of joints.
+        // hit; then along every link that carries force, a few contacts deep but through any number of joints. A
+        // group's links are only looked at once the flood reaches it.
         void flood(World::Impl &I) {
             const std::size_t G = I.groups.size();
             I.reached = I.seeded;
-            I.floodDepth.assign(G, 0);
+            I.floodDepth.resize(G);
+            I.linkFrom.resize(G);
+            I.linkTo.resize(G);
+            I.floodLinks.clear();
             I.floodQueue.clear();
-            for (std::size_t g = 0; g < G; ++g)
-                if (I.seeded[g]) I.floodQueue.push_back(int(g));
-            for (const SleepLink &l : I.sleepLinks) {
+            for (int g : I.seedGroups) {
+                I.floodDepth[std::size_t(g)] = 0;
+                I.floodQueue.push_back(g);
+            }
+            const std::size_t made = I.sleepLinks.size();
+            for (std::size_t k = 0; k < made; ++k) {
+                const SleepLink &l = I.sleepLinks[k];
                 if (!l.approaching || I.seeded[std::size_t(l.a)] == I.seeded[std::size_t(l.b)]) continue;
                 const int sleeper = I.seeded[std::size_t(l.a)] ? l.b : l.a;
                 if (I.reached[std::size_t(sleeper)]) continue;
                 I.reached[std::size_t(sleeper)] = 1;
+                I.floodDepth[std::size_t(sleeper)] = 0;
                 I.floodQueue.push_back(sleeper);
             }
             for (std::size_t head = 0; head < I.floodQueue.size(); ++head) {
                 const int g = I.floodQueue[head];
+                I.groupLinks(g);
                 const bool deep = I.floodDepth[std::size_t(g)] >= kMaxDepth;
-                for (int e = I.linkStart[std::size_t(g)]; e < I.linkStart[std::size_t(g) + 1]; ++e) {
-                    const SleepLink &l = I.sleepLinks[std::size_t(I.linkOf[std::size_t(e)])];
+                for (int e = I.linkFrom[std::size_t(g)]; e < I.linkTo[std::size_t(g)]; ++e) {
+                    const SleepLink &l = I.sleepLinks[std::size_t(I.floodLinks[std::size_t(e)])];
                     if (!l.conducts || (deep && !l.jointed)) continue;
                     const int o = l.a == g ? l.b : l.a;
                     if (I.reached[std::size_t(o)]) continue;
@@ -104,12 +125,33 @@ namespace hf {
                     I.floodQueue.push_back(o);
                 }
             }
-            I.steppedGroups.clear();
-            for (std::size_t g = 0; g < G; ++g) {
-                Group &gr = I.groups[g];
-                gr.frozen = !gr.isStatic && !I.reached[g];
-                if (moves(gr) || gr.kinematic) I.steppedGroups.push_back(int(g));
+            // In order: most of the world reached, by going through it.
+            if (8 * I.floodQueue.size() > G) {
+                I.reachedGroups.clear();
+                for (std::size_t g = 0; g < G; ++g)
+                    if (I.reached[g]) I.reachedGroups.push_back(int(g));
+            } else {
+                I.reachedGroups.assign(I.floodQueue.begin(), I.floodQueue.end());
+                std::sort(I.reachedGroups.begin(), I.reachedGroups.end());
             }
+
+            if (I.wholeStep) {
+                for (std::size_t g = 0; g < G; ++g) I.groups[g].frozen = !I.groups[g].isStatic && !I.reached[g];
+            } else {
+                for (int g : I.lastReached)
+                    I.groups[std::size_t(g)].frozen = !I.groups[std::size_t(g)].isStatic && !I.reached[std::size_t(g)];
+                for (int g : I.reachedGroups) I.groups[std::size_t(g)].frozen = false;
+            }
+            // The moving groups, and every kinematic one, in order.
+            I.steppedGroups.clear();
+            std::size_t k = 0;
+            for (int g : I.reachedGroups) {
+                for (; k < I.kinematicGroups.size() && I.kinematicGroups[k] < g; ++k)
+                    I.steppedGroups.push_back(I.kinematicGroups[k]);
+                if (k < I.kinematicGroups.size() && I.kinematicGroups[k] == g) ++k;
+                if (moves(I.groups[std::size_t(g)]) || I.groups[std::size_t(g)].kinematic) I.steppedGroups.push_back(g);
+            }
+            for (; k < I.kinematicGroups.size(); ++k) I.steppedGroups.push_back(I.kinematicGroups[k]);
             I.steppedMachines.clear();
             for (std::size_t mi = 0; mi < I.machines.size(); ++mi) {
                 MachineData &md = I.machines[mi];
@@ -122,12 +164,13 @@ namespace hf {
         void findIslands(World::Impl &I) {
             std::vector<int> &root = I.islandOf;
             root.resize(I.groups.size());
-            for (std::size_t g = 0; g < root.size(); ++g) root[g] = int(g);
+            for (int g : I.reachedGroups) root[std::size_t(g)] = g;
             const auto find = [&](int x) {
                 while (root[std::size_t(x)] != x) x = root[std::size_t(x)] = root[std::size_t(root[std::size_t(x)])];
                 return x;
             };
-            for (const SleepLink &l : I.sleepLinks) {
+            for (int e : I.floodLinks) {
+                const SleepLink &l = I.sleepLinks[std::size_t(e)];
                 if (!(l.touching || l.jointed) || !I.reached[std::size_t(l.a)] || !I.reached[std::size_t(l.b)])
                     continue;
                 // A kinematic body joins no island: nothing it touches can push it.
@@ -135,13 +178,17 @@ namespace hf {
                 const int a = find(l.a), b = find(l.b);
                 if (a != b) root[std::size_t(std::max(a, b))] = std::min(a, b);
             }
+            if (I.wholeStep)
+                for (Group &gr : I.groups) gr.island = -1;
+            else
+                for (int g : I.lastReached) I.groups[std::size_t(g)].island = -1;
             I.islands = 0;
-            for (std::size_t g = 0; g < root.size(); ++g) {
-                Group &gr = I.groups[g];
+            for (int g : I.reachedGroups) {
+                Group &gr = I.groups[std::size_t(g)];
                 gr.island = -1;
                 if (gr.isStatic || gr.frozen) continue;
-                const int r = find(int(g));
-                if (r == int(g)) gr.island = I.islands++;
+                const int r = find(g);
+                if (r == g) gr.island = I.islands++;
                 else gr.island = I.groups[std::size_t(r)].island;
             }
         }
@@ -152,7 +199,8 @@ namespace hf {
         ++stepCount;
         // What the world kept between sleepers is gone with a body that's gone, the host moved, or reshaped, whose
         // touches wake. A contact the host hands again is the host's fresh look at one it keeps: that takes it in and
-        // keeps its impulses. Any other it kept for a pair the host handed is gone.
+        // keeps its impulses. Any other it kept for a pair the host handed is gone. Only those can change: the kept
+        // contacts of the bodies gone, moved or reshaped, and of the pairs handed.
         if (!kept.empty()) {
             clearTable(handedByKey, contacts.size());
             clearTable(handedByPair, contacts.size());
@@ -171,55 +219,105 @@ namespace hf {
                 int &byPair = handedByPair[probe(handedByPair, hashOf(in.a, in.b, 0), samePair)];
                 if (byPair < 0) byPair = int(i);
             }
-        }
-        std::size_t k = 0;
-        for (std::size_t i = 0; i < kept.size(); ++i) {
-            ContactData &c = kept[i];
-            BodySlot *a = body(c.in.a), *b = body(c.in.b);
-            if (!a || !b || a->teleported || b->teleported) continue;
-            if (a->reshaped || b->reshaped) {
-                a->wakeNext = b->wakeNext = true;
-                continue;
+            indexKept();
+            const auto keptOn = [&](std::uint32_t body) {
+                return std::size_t(body) + 1 < keptStart.size() ? keptStart[body + 1] - keptStart[body] : 0;
+            };
+            // A pair's kept contacts are on both its bodies: the one with fewer is looked through.
+            floodQueue.clear();
+            for (std::uint32_t i : written)
+                if (bodies[i].teleported) floodQueue.push_back(int(i));
+            for (std::uint32_t i : removedBodies) floodQueue.push_back(int(i));
+            for (std::uint32_t i : reshapedBodies) floodQueue.push_back(int(i));
+            for (const ContactData &c : contacts)
+                floodQueue.push_back(int(keptOn(c.in.a.index) <= keptOn(c.in.b.index) ? c.in.a.index : c.in.b.index));
+            std::sort(floodQueue.begin(), floodQueue.end());
+            floodQueue.erase(std::unique(floodQueue.begin(), floodQueue.end()), floodQueue.end());
+            pending.clear();
+            for (int i : floodQueue)
+                if (keptOn(std::uint32_t(i)) > 0)
+                    for (int e = keptStart[std::size_t(i)]; e < keptStart[std::size_t(i) + 1]; ++e)
+                        pending.push_back(keptAt[std::size_t(e)]);
+            std::sort(pending.begin(), pending.end());
+            pending.erase(std::unique(pending.begin(), pending.end()), pending.end());
+            std::size_t k = 0;
+            for (int i : pending) {
+                ContactData &c = kept[std::size_t(i)];
+                BodySlot *a = body(c.in.a), *b = body(c.in.b);
+                if (!a || !b || a->teleported || b->teleported) {
+                    pending[k++] = i;
+                    continue;
+                }
+                if (a->reshaped || b->reshaped) {
+                    wakeNextStep(*a);
+                    wakeNextStep(*b);
+                    pending[k++] = i;
+                    continue;
+                }
+                const int byKey = handedByKey[probe(handedByKey, hashOf(c.in.a, c.in.b, c.in.feature), [&](int j) {
+                    const Contact &o = contacts[std::size_t(j)].in;
+                    return o.a == c.in.a && o.b == c.in.b && o.feature == c.in.feature;
+                })];
+                if (byKey >= 0) {
+                    ContactData &handed = contacts[std::size_t(byKey)];
+                    c.in = handed.in;
+                    handed.absorbed = true;
+                } else if (handedByPair[probe(handedByPair, hashOf(c.in.a, c.in.b, 0), [&](int j) {
+                               const Contact &o = contacts[std::size_t(j)].in;
+                               return o.a == c.in.a && o.b == c.in.b;
+                           })] >= 0) {
+                    pending[k++] = i;
+                }
             }
-            const int byKey = handedByKey[probe(handedByKey, hashOf(c.in.a, c.in.b, c.in.feature), [&](int j) {
-                const Contact &o = contacts[std::size_t(j)].in;
-                return o.a == c.in.a && o.b == c.in.b && o.feature == c.in.feature;
-            })];
-            if (byKey >= 0) {
-                ContactData &handed = contacts[std::size_t(byKey)];
-                c.in = handed.in;
-                handed.absorbed = true;
-            } else if (handedByPair[probe(handedByPair, hashOf(c.in.a, c.in.b, 0), [&](int j) {
-                           const Contact &o = contacts[std::size_t(j)].in;
-                           return o.a == c.in.a && o.b == c.in.b;
-                       })] >= 0) {
-                continue;
-            }
-            if (k != i) kept[k] = c;
-            ++k;
+            pending.resize(k);
+            dropKept();
         }
-        kept.resize(k);
-        if (reshapedAny) {
+        removedBodies.clear();
+        if (!reshapedBodies.empty()) {
             for (const ContactData &c : contacts) {
                 BodySlot *a = body(c.in.a), *b = body(c.in.b);
-                if (a && b && (a->reshaped || b->reshaped)) a->wakeNext = b->wakeNext = true;
+                if (a && b && (a->reshaped || b->reshaped)) {
+                    wakeNextStep(*a);
+                    wakeNextStep(*b);
+                }
             }
-            for (BodySlot &b : bodies) b.reshaped = false;
-            reshapedAny = false;
+            for (std::uint32_t i : reshapedBodies) bodies[i].reshaped = false;
+            reshapedBodies.clear();
         }
+
+        // The seeds: every group with an awake body. Only the groups awake last step, and the bodies stirred since,
+        // can have one.
         const std::size_t G = groups.size();
         seeded.assign(G, 0);
-        for (BodySlot &b : bodies) {
-            if (!b.alive) continue;
+        seedGroups.clear();
+        const auto look = [&](BodySlot &b) {
+            if (!b.alive) return;
             if (b.wakeNext || !settings.sleeping) {
-                b.asleep = b.wakeNext = false;
+                setAsleep(b, false);
+                b.wakeNext = false;
                 b.stillSteps = 0;
             }
-            if (!b.asleep && !groups[std::size_t(b.group)].isStatic) seeded[std::size_t(b.group)] = 1;
+            const std::size_t g = std::size_t(b.group);
+            if (b.asleep || groups[g].isStatic || seeded[g]) return;
+            seeded[g] = 1;
+            seedGroups.push_back(int(g));
+        };
+        if (wholeStep) {
+            for (BodySlot &b : bodies) look(b);
+        } else {
+            for (int g : lastReached)
+                for (std::uint32_t i : membersOf(g)) look(bodies[i]);
+            for (std::uint32_t i : stirred) look(bodies[i]);
         }
+        for (std::uint32_t i : stirred) bodies[i].stirred = false;
+        stirred.clear();
         // A kinematic body on the move wakes what it reaches, as an awake body does.
-        for (std::size_t g = 0; g < G; ++g)
-            if (sweeping(groups[g])) seeded[g] = 1;
+        for (int g : kinematicGroups)
+            if (sweeping(groups[std::size_t(g)]) && !seeded[std::size_t(g)]) {
+                seeded[std::size_t(g)] = 1;
+                seedGroups.push_back(g);
+            }
+        if (!std::is_sorted(seedGroups.begin(), seedGroups.end())) std::sort(seedGroups.begin(), seedGroups.end());
         const auto awake = [&](std::uint64_t key) {
             const BodySlot *b = body(idOf(key));
             return b && seeded[std::size_t(b->group)];
@@ -264,16 +362,10 @@ namespace hf {
         touches.swap(touchScratch);
         std::sort(touches.begin(), touches.end());
 
-        // Links between dynamic groups: the contacts, the pairs that touched a step or two ago, and the joints.
+        // Links between dynamic groups: the contacts, the pairs that touched a step or two ago, the ropes and the
+        // belts now; the kept contacts and the joints of a group once the flood reaches it (groupLinks), in the
+        // order they would all have been made in.
         sleepLinks.clear();
-        const auto link = [&](const BodySlot *a, const BodySlot *b, SleepLink l) {
-            if (!a || !b || a->group == b->group) return;
-            const Group &ga = groups[std::size_t(a->group)], &gb = groups[std::size_t(b->group)];
-            if ((ga.isStatic && !sweeping(ga)) || (gb.isStatic && !sweeping(gb))) return;
-            l.a = a->group;
-            l.b = b->group;
-            sleepLinks.push_back(l);
-        };
         for (const ContactData &c : contacts) {
             const BodySlot *a = body(c.in.a), *b = body(c.in.b);
             if (!a || !b || c.absorbed) continue; // its kept twin links them
@@ -282,15 +374,20 @@ namespace hf {
             bodyState(*a, ca, q, va, wa);
             bodyState(*b, cb, q, vb, wb);
             const Vec3 rel = vb + cross(wb, c.in.point - cb) - va - cross(wa, c.in.point - ca);
-            link(a, b, {.touching = true, .approaching = dot(rel, c.in.normal) < 0.0, .conducts = true});
+            addLink(*this, a, b, {.touching = true, .approaching = dot(rel, c.in.normal) < 0.0, .conducts = true});
         }
         for (const Touch &t : touches)
             if (stepCount - t.step <= kConductAge && t.step != stepCount)
-                link(body(idOf(t.a)), body(idOf(t.b)), {.conducts = true});
-        for (const ContactData &c : kept) link(body(c.in.a), body(c.in.b), {.touching = true, .conducts = true});
-        for (const JointSlot &j : joints)
-            if (j.alive && j.desc.a.valid() && j.desc.b.valid())
-                link(body(j.desc.a), body(j.desc.b), {.conducts = true, .jointed = true});
+                addLink(*this, body(idOf(t.a)), body(idOf(t.b)), {.conducts = true});
+        // Most of the world awake, every link is made at once, as cheaply as the flood would make them.
+        everyLink = 8 * seedGroups.size() > G;
+        if (everyLink) {
+            for (const ContactData &c : kept) addLink(*this, body(c.in.a), body(c.in.b), {.touching = true, .conducts = true});
+            for (const JointSlot &j : joints)
+                if (j.alive && j.desc.a.valid() && j.desc.b.valid())
+                    addLink(*this, body(j.desc.a), body(j.desc.b), {.conducts = true, .jointed = true});
+        }
+        ropeLinksFrom = sleepLinks.size();
         // A rope ties everything that moves along it, past whatever doesn't: a load hung over a pulley on the ground
         // and the winch that holds it are one island. A slack one ties nothing until it could come taut.
         for (RopeSlot &r : ropes) {
@@ -301,7 +398,7 @@ namespace hf {
             for (const RopePoint &p : r.route) {
                 const BodySlot *b = body(p.body);
                 if (!b || groups[std::size_t(b->group)].isStatic) continue;
-                if (last) link(last, b, {.conducts = true, .jointed = true});
+                if (last) addLink(*this, last, b, {.conducts = true, .jointed = true});
                 last = b;
             }
         }
@@ -314,25 +411,85 @@ namespace hf {
             for (const RopePoint &p : belt.route) {
                 const BodySlot *b = body(p.body);
                 if (!b || groups[std::size_t(b->group)].isStatic) continue;
-                if (last) link(last, b, {.conducts = true, .jointed = true});
+                if (last) addLink(*this, last, b, {.conducts = true, .jointed = true});
                 last = b;
             }
         }
-
-        linkStart.assign(G + 1, 0);
-        for (const SleepLink &l : sleepLinks) {
-            ++linkStart[std::size_t(l.a) + 1];
-            ++linkStart[std::size_t(l.b) + 1];
+        if (!seedGroups.empty()) {
+            cheapStart.assign(G + 1, 0);
+            for (const SleepLink &l : sleepLinks) {
+                ++cheapStart[std::size_t(l.a) + 1];
+                ++cheapStart[std::size_t(l.b) + 1];
+            }
+            for (std::size_t g = 0; g < G; ++g) cheapStart[g + 1] += cheapStart[g];
+            cheapAt.resize(std::size_t(cheapStart[G]));
+            heads.assign(cheapStart.begin(), cheapStart.end() - 1);
+            for (std::size_t k = 0; k < sleepLinks.size(); ++k) {
+                cheapAt[std::size_t(heads[std::size_t(sleepLinks[k].a)]++)] = int(k);
+                cheapAt[std::size_t(heads[std::size_t(sleepLinks[k].b)]++)] = int(k);
+            }
         }
-        for (std::size_t g = 0; g < G; ++g) linkStart[g + 1] += linkStart[g];
-        linkOf.resize(std::size_t(linkStart[G]));
-        floodQueue.assign(linkStart.begin(), linkStart.end() - 1); // write heads
-        for (std::size_t i = 0; i < sleepLinks.size(); ++i) {
-            linkOf[std::size_t(floodQueue[std::size_t(sleepLinks[i].a)]++)] = int(i);
-            linkOf[std::size_t(floodQueue[std::size_t(sleepLinks[i].b)]++)] = int(i);
+        if (!seedGroups.empty() && !everyLink) {
+            indexKept();
+            indexJoints();
+            keptLinkStep.resize(kept.size());
+            keptLink.resize(kept.size());
+            jointLinkStep.resize(joints.size());
+            jointLink.resize(joints.size());
         }
         flood(*this);
         findIslands(*this);
+    }
+
+    void World::Impl::groupLinks(int group) {
+        const std::size_t g = std::size_t(group);
+        const std::span<const std::uint32_t> members = membersOf(group);
+        linkFrom[g] = int(floodLinks.size());
+        // In the order they were all made in: the contacts and touches, the kept contacts, the joints, the ropes and
+        // belts. A group of one body finds its own in order.
+        int e = cheapStart[g];
+        for (; e < cheapStart[g + 1] && (everyLink || std::size_t(cheapAt[std::size_t(e)]) < ropeLinksFrom); ++e)
+            floodLinks.push_back(cheapAt[std::size_t(e)]);
+        if (everyLink) {
+            linkTo[g] = int(floodLinks.size());
+            return;
+        }
+        const auto inOrder = [&](std::size_t from) {
+            if (members.size() > 1) std::sort(linkOrder.begin() + long(from), linkOrder.end());
+        };
+        // Made once a step, by whichever end the flood reaches first.
+        const auto made = [&](std::size_t k, std::vector<std::uint64_t> &step, std::vector<int> &at, auto &&make) {
+            if (step[k] != stepCount) {
+                step[k] = stepCount;
+                at[k] = make() ? int(sleepLinks.size() - 1) : -1;
+            }
+            if (at[k] >= 0) linkOrder.push_back({std::uint64_t(k), at[k]});
+        };
+        linkOrder.clear();
+        for (std::uint32_t m : members) {
+            if (std::size_t(m) + 1 >= keptStart.size()) continue;
+            for (int k = keptStart[m]; k < keptStart[m + 1]; ++k) {
+                const ContactData &c = kept[std::size_t(keptAt[std::size_t(k)])];
+                made(std::size_t(keptAt[std::size_t(k)]), keptLinkStep, keptLink, [&] {
+                    return addLink(*this, body(c.in.a), body(c.in.b), {.touching = true, .conducts = true});
+                });
+            }
+        }
+        inOrder(0);
+        const std::size_t kepts = linkOrder.size();
+        for (std::uint32_t m : members) {
+            if (std::size_t(m) + 1 >= jointStart.size()) continue;
+            for (int k = jointStart[m]; k < jointStart[m + 1]; ++k) {
+                const JointDesc &d = joints[std::size_t(jointAt[std::size_t(k)])].desc;
+                made(std::size_t(jointAt[std::size_t(k)]), jointLinkStep, jointLink, [&] {
+                    return addLink(*this, body(d.a), body(d.b), {.conducts = true, .jointed = true});
+                });
+            }
+        }
+        inOrder(kepts);
+        for (const auto &[order, link] : linkOrder) floodLinks.push_back(link);
+        for (; e < cheapStart[g + 1]; ++e) floodLinks.push_back(cheapAt[std::size_t(e)]);
+        linkTo[g] = int(floodLinks.size());
     }
 
     // Per unit, a group or a whole machine: still this step counts on, moving wakes it. Still long enough, it falls
@@ -346,9 +503,6 @@ namespace hf {
             return;
         }
         const std::size_t G = groups.size(), U = G + machines.size();
-        unitOf.assign(G, -1);
-        for (std::size_t g = 1; g < G; ++g)
-            if (!groups[g].isStatic) unitOf[g] = groups[g].machine >= 0 ? int(G) + groups[g].machine : int(g);
         unitStepped.assign(U, 0);
         unitStill.assign(U, 1);
         unitSteps.assign(U, INT_MAX);
@@ -366,13 +520,22 @@ namespace hf {
             const BodySlot &b = bodies[i];
             if (b.alive && b.teleported && b.group >= 0) settles[std::size_t(b.group)].tracking = false;
         }
-        for (std::size_t g = 1; g < G; ++g) {
+        // Not stepped, it keeps no record. Only one stepped last step can have one.
+        if (wholeStep) {
+            for (std::size_t g = 1; g < G; ++g)
+                if (unitOf(int(g)) < 0 || groups[g].frozen) settles[g].tracking = false;
+        } else {
+            for (int g : lastReached)
+                if (unitOf(g) < 0 || groups[std::size_t(g)].frozen) settles[std::size_t(g)].tracking = false;
+        }
+        // The units stepped: the moving groups', every group of a unit being stepped or none.
+        steppedUnits.clear();
+        for (int gi : steppedGroups) {
+            const std::size_t g = std::size_t(gi);
             const Group &gr = groups[g];
-            if (unitOf[g] < 0 || gr.frozen) {
-                settles[g].tracking = false;
-                continue;
-            }
-            const std::size_t u = std::size_t(unitOf[g]);
+            if (unitOf(gi) < 0) continue;
+            const std::size_t u = std::size_t(unitOf(gi));
+            if (!unitStepped[u]) steppedUnits.push_back(int(u));
             unitStepped[u] = 1;
             // Put back after a fault, it is at rest, but not still: it stays awake to try again.
             const double spin = length(gr.w) * gr.radius;
@@ -387,23 +550,21 @@ namespace hf {
             if (groupSettled[g] == 2 || !still) unitShook[u] = 1;
             if (settles[g].broke) unitRestless[u] = 1;
         }
+        const auto unitOfBody = [&](const BodySlot *b) { return b && b->group >= 0 ? unitOf(b->group) : -1; };
         // A grabbed body is held by the host's hand: never still enough to sleep.
         for (const GrabSlot &s : grabs) {
-            const BodySlot *b = s.alive ? body(s.body) : nullptr;
-            if (b && b->group >= 0 && unitOf[std::size_t(b->group)] >= 0)
-                unitBusy[std::size_t(unitOf[std::size_t(b->group)])] = 1;
+            const int u = unitOfBody(s.alive ? body(s.body) : nullptr);
+            if (u >= 0) unitBusy[std::size_t(u)] = 1;
         }
         // A spool at work keeps everything on its rope awake.
         for (const RopeSlot &r : ropes) {
             if (!r.alive || r.broken || !reeling(r)) continue;
-            for (const RopePoint &p : r.route) {
-                const BodySlot *b = body(p.body);
-                if (b && b->group >= 0 && unitOf[std::size_t(b->group)] >= 0)
-                    unitBusy[std::size_t(unitOf[std::size_t(b->group)])] = 1;
-            }
+            for (const RopePoint &p : r.route)
+                if (const int u = unitOfBody(body(p.body)); u >= 0) unitBusy[std::size_t(u)] = 1;
         }
         for (std::size_t mi = 0; mi < machines.size(); ++mi) {
             const MachineData &md = machines[mi];
+            if (!unitStepped[G + mi]) continue;
             bool working = false;
             for (const JointRef &r : md.joints) working = working || atWork(joints[r.joint]);
             // A belt running on idle guides moves no body, but it is not still.
@@ -418,14 +579,19 @@ namespace hf {
             for (int g : md.groupOfLink)
                 if (!groupSettled[std::size_t(g)]) unitSettled[G + mi] = 0;
         }
-        for (const BodySlot &b : bodies) {
-            if (!b.alive || unitOf[std::size_t(b.group)] < 0) continue;
-            const std::size_t u = std::size_t(unitOf[std::size_t(b.group)]);
+        const auto eachSteppedBody = [&](auto &&f) {
+            for (int g : steppedGroups) {
+                const int u = unitOf(g);
+                if (u < 0) continue;
+                for (std::uint32_t i : membersOf(g)) f(bodies[i], std::size_t(u));
+            }
+        };
+        eachSteppedBody([&](const BodySlot &b, std::size_t u) {
             unitSteps[u] = std::min(unitSteps[u], b.stillSteps);
             unitAsleep[u] = unitAsleep[u] && b.asleep;
-        }
-        for (std::size_t u = 0; u < U; ++u) {
-            if (!unitStepped[u]) continue;
+        });
+        for (int ui : steppedUnits) {
+            const std::size_t u = std::size_t(ui);
             if (unitBusy[u]) unitStill[u] = unitSettled[u] = 0;
             // A sleeper stepped beside something awake keeps no velocity from one step to the next, so it never looks
             // fast; one that keeps moving all the same, a crane put to sleep at its midpoint while its hook still
@@ -443,32 +609,47 @@ namespace hf {
             else if (unitShook[u]) unitSettled[u] = 2;
         }
 
+        // A unit not stepped, beside one that is: its bodies' count, as a rope that broke left it.
+        const auto stepsOf = [&](std::size_t u) {
+            if (unitStepped[u] || unitSteps[u] != INT_MAX) return;
+            const auto least = [&](int g) {
+                for (std::uint32_t i : membersOf(g)) unitSteps[u] = std::min(unitSteps[u], bodies[i].stillSteps);
+            };
+            if (u < G) least(int(u));
+            else
+                for (int g : machines[u - G].groupOfLink) least(g);
+        };
         // The veto travels one link a step. Falling asleep late costs nothing; a step early is a visible freeze.
-        for (const SleepLink &l : sleepLinks) {
+        for (int e : floodLinks) {
+            const SleepLink &l = sleepLinks[std::size_t(e)];
             if (!l.touching && !l.jointed) continue;
-            if (unitOf[std::size_t(l.a)] < 0 || unitOf[std::size_t(l.b)] < 0) continue;
-            const std::size_t a = std::size_t(unitOf[std::size_t(l.a)]), b = std::size_t(unitOf[std::size_t(l.b)]);
-            if (a == b) continue;
+            const int ua = unitOf(l.a), ub = unitOf(l.b);
+            if (ua < 0 || ub < 0 || ua == ub) continue;
+            const std::size_t a = std::size_t(ua), b = std::size_t(ub);
+            stepsOf(a);
+            stepsOf(b);
             if (unitSteps[a] == 0) unitVetoed[b] = 1;
             if (unitSteps[b] == 0) unitVetoed[a] = 1;
         }
-        for (std::size_t u = 0; u < U; ++u)
-            if (unitStepped[u] && unitSteps[u] >= kStillSteps && (unitAsleep[u] || !unitVetoed[u])) unitAsleep[u] = 1;
-            else if (unitStepped[u]) unitAsleep[u] = 0;
+        for (int ui : steppedUnits) {
+            const std::size_t u = std::size_t(ui);
+            unitAsleep[u] = unitSteps[u] >= kStillSteps && (unitAsleep[u] || !unitVetoed[u]);
+        }
 
         // Slow a while with nothing working it, a swing, a spin or a rock dies away as friction and air would end it:
         // a whole unit at once, so a machine's links keep moving together.
         unitSlow.assign(U, settings.settling && settings.restDamping > 0.0 ? 1 : 0);
-        for (std::size_t g = 1; g < G; ++g) {
-            const Group &gr = groups[g];
-            if (unitOf[g] < 0 || gr.frozen) continue;
+        for (int gi : steppedGroups) {
+            const Group &gr = groups[std::size_t(gi)];
+            if (unitOf(gi) < 0) continue;
             const double spin = length(gr.w) * gr.radius, top = settings.restSpeed;
-            if (gr.kinematic || dot(gr.v, gr.v) >= top * top || spin >= top) unitSlow[std::size_t(unitOf[g])] = 0;
+            if (gr.kinematic || dot(gr.v, gr.v) >= top * top || spin >= top) unitSlow[std::size_t(unitOf(gi))] = 0;
         }
-        for (std::size_t g = 1; g < G; ++g) {
+        for (int gi : steppedGroups) {
+            const std::size_t g = std::size_t(gi);
             Group &gr = groups[g];
-            if (unitOf[g] < 0 || !unitStepped[std::size_t(unitOf[g])]) continue;
-            const std::size_t u = std::size_t(unitOf[g]);
+            if (unitOf(gi) < 0) continue;
+            const std::size_t u = std::size_t(unitOf(gi));
             settles[g].working = unitBusy[u];
             settles[g].waiting = !unitAsleep[u] && unitVetoed[u] && unitSteps[u] > 0;
             gr.slowFor = unitSlow[u] && !unitBusy[u] && !unitAsleep[u] ? gr.slowFor + stepDt : 0.0;
@@ -479,19 +660,17 @@ namespace hf {
             }
             if (!unitAsleep[u]) continue;
             gr.v = gr.w = Vec3{};
-            if (unitSettled[std::size_t(unitOf[g])] != 2 || groupSettled[g] != 2) continue;
+            if (unitSettled[u] != 2 || groupSettled[g] != 2) continue;
             gr.c = settleCentre(settles[g]);
             gr.q = settleOrientation(settles[g]);
             settleHold(settles[g]);
         }
-        for (BodySlot &b : bodies) {
-            if (!b.alive || unitOf[std::size_t(b.group)] < 0) continue;
-            const std::size_t u = std::size_t(unitOf[std::size_t(b.group)]);
-            if (!unitStepped[u]) continue;
+        eachSteppedBody([&](BodySlot &b, std::size_t u) {
+            if (!b.alive) return;
             if (unitAsleep[u] && unitSettled[u]) ++settledBodies;
             b.stillSteps = unitSteps[u];
-            b.asleep = unitAsleep[u];
-        }
+            setAsleep(b, unitAsleep[u]);
+        });
     }
 
     void World::Impl::wakePartners(BodyId id) {
@@ -506,6 +685,112 @@ namespace hf {
                 wakeNext(*this, keyOf(c.in.a));
                 wakeNext(*this, keyOf(c.in.b));
             }
+    }
+
+    void World::Impl::setAsleep(BodySlot &b, bool asleep) {
+        if (b.asleep == asleep) return;
+        b.asleep = asleep;
+        asleepCount += asleep ? 1 : -1;
+        if (b.flipped) return;
+        b.flipped = true;
+        flips.push_back({std::uint32_t(&b - bodies.data()), b.generation});
+    }
+
+    void World::Impl::stir(BodySlot &b) {
+        if (b.stirred) return;
+        b.stirred = true;
+        stirred.push_back(std::uint32_t(&b - bodies.data()));
+    }
+
+    void World::Impl::wakeUp(BodySlot &b) {
+        setAsleep(b, false);
+        b.stillSteps = 0;
+        stir(b);
+    }
+
+    void World::Impl::wakeNextStep(BodySlot &b) {
+        b.wakeNext = true;
+        stir(b);
+    }
+
+    void World::Impl::refreshUnits() {
+        const std::size_t G = groups.size();
+        units.assign(G, -1);
+        for (std::size_t g = 1; g < G; ++g)
+            if (!groups[g].isStatic) units[g] = groups[g].machine >= 0 ? int(G) + groups[g].machine : int(g);
+        unitsStale = false;
+    }
+
+    void World::Impl::refreshEverything() {
+        const std::size_t G = groups.size();
+        memberStart.assign(G + 1, 0);
+        for (const BodySlot &b : bodies)
+            if (b.alive && b.group >= 0) ++memberStart[std::size_t(b.group) + 1];
+        for (std::size_t g = 0; g < G; ++g) memberStart[g + 1] += memberStart[g];
+        memberOf.resize(std::size_t(memberStart[G]));
+        heads.assign(memberStart.begin(), memberStart.end() - 1);
+        for (std::size_t i = 0; i < bodies.size(); ++i)
+            if (bodies[i].alive && bodies[i].group >= 0)
+                memberOf[std::size_t(heads[std::size_t(bodies[i].group)]++)] = std::uint32_t(i);
+        kinematicGroups.clear();
+        for (std::size_t g = 0; g < G; ++g)
+            if (groups[g].kinematic) kinematicGroups.push_back(int(g));
+        lastReached.clear();
+        keptIndexed = jointsIndexed = false;
+    }
+
+    void World::Impl::indexKept() {
+        if (keptIndexed) return;
+        keptIndexed = true;
+        const std::size_t B = bodies.size();
+        keptStart.assign(B + 1, 0);
+        for (const ContactData &c : kept) {
+            ++keptStart[std::size_t(c.in.a.index) + 1];
+            ++keptStart[std::size_t(c.in.b.index) + 1];
+        }
+        for (std::size_t i = 0; i < B; ++i) keptStart[i + 1] += keptStart[i];
+        keptAt.resize(std::size_t(keptStart[B]));
+        heads.assign(keptStart.begin(), keptStart.end() - 1);
+        for (std::size_t k = 0; k < kept.size(); ++k) {
+            keptAt[std::size_t(heads[kept[k].in.a.index]++)] = int(k);
+            keptAt[std::size_t(heads[kept[k].in.b.index]++)] = int(k);
+        }
+    }
+
+    void World::Impl::indexJoints() {
+        if (jointsIndexed) return;
+        jointsIndexed = true;
+        const std::size_t B = bodies.size();
+        const auto linked = [](const JointSlot &j) { return j.alive && j.desc.a.valid() && j.desc.b.valid(); };
+        jointStart.assign(B + 1, 0);
+        for (const JointSlot &j : joints) {
+            if (!linked(j)) continue;
+            ++jointStart[std::size_t(j.desc.a.index) + 1];
+            ++jointStart[std::size_t(j.desc.b.index) + 1];
+        }
+        for (std::size_t i = 0; i < B; ++i) jointStart[i + 1] += jointStart[i];
+        jointAt.resize(std::size_t(jointStart[B]));
+        heads.assign(jointStart.begin(), jointStart.end() - 1);
+        for (std::size_t k = 0; k < joints.size(); ++k) {
+            if (!linked(joints[k])) continue;
+            jointAt[std::size_t(heads[joints[k].desc.a.index]++)] = int(k);
+            jointAt[std::size_t(heads[joints[k].desc.b.index]++)] = int(k);
+        }
+    }
+
+    // pending: the kept contacts to drop, in order.
+    void World::Impl::dropKept() {
+        if (pending.empty()) return;
+        std::size_t k = std::size_t(pending[0]), d = 0;
+        for (std::size_t i = k; i < kept.size(); ++i) {
+            if (d < pending.size() && std::size_t(pending[d]) == i) {
+                ++d;
+                continue;
+            }
+            kept[k++] = kept[i];
+        }
+        kept.resize(k);
+        keptIndexed = false;
     }
 
 } // namespace hf

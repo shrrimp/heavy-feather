@@ -84,6 +84,7 @@ namespace hf {
         }
         Group &g = groups[std::size_t(gi)];
         g = Group{};
+        everything = true;
         if (std::size_t(gi) < settles.size()) settles[std::size_t(gi)] = Settle{};
         g.c = g.c0 = b.desc.position;
         g.q = g.q0 = b.desc.orientation;
@@ -101,6 +102,7 @@ namespace hf {
 
     void World::Impl::freeGroup(int gi) {
         groups[std::size_t(gi)] = Group{};
+        everything = true;
         if (std::size_t(gi) < settles.size()) settles[std::size_t(gi)] = Settle{};
         freeGroups.push_back(gi);
     }
@@ -108,8 +110,10 @@ namespace hf {
     // A group of one body: its mass, inertia and extent are the body's, in the body's own axes.
     void World::Impl::setGroupMass(int gi, const BodySlot &b) {
         Group &g = groups[std::size_t(gi)];
+        const bool wasStatic = g.isStatic, wasKinematic = g.kinematic;
         g.isStatic = b.desc.isStatic || !(b.desc.mass > 0.0) || b.kinematic;
         g.kinematic = b.kinematic;
+        if (g.isStatic != wasStatic || g.kinematic != wasKinematic) everything = true;
         const double m = std::max(b.desc.mass, 0.0);
         g.radius = b.desc.radius > 0.0 ? b.desc.radius : radiusFromInertia(m, b.desc.inertia);
         g.gravityScale = std::isfinite(b.desc.gravityScale) ? b.desc.gravityScale : 1.0;
@@ -132,6 +136,7 @@ namespace hf {
     }
 
     void World::Impl::touchJoint(const JointDesc &d) {
+        jointsIndexed = false;
         if (d.type == JointType::Fixed) {
             dirty = true;
             return;
@@ -248,6 +253,7 @@ namespace hf {
 
     void World::Impl::rebuildGroups() {
         ++groupRebuilds;
+        everything = true;
         freeGroups.clear();
         touched.clear();
         touchedMachines.clear();

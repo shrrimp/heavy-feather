@@ -162,6 +162,9 @@ namespace hf {
         // A body still for long enough falls asleep, and isn't stepped until a push, an edit or an awake neighbour
         // wakes it. Its contacts still matter: they tell the world what it rests on, at no cost to the solve.
         bool asleep(BodyId body) const;
+        // The bodies that fell asleep or woke since the step before the last one ended: in the last step, or by a call
+        // since. One may be listed twice, or have changed back since.
+        std::span<const BodyId> sleepChanges() const;
         Settling settling(BodyId body) const;
         void wake(BodyId body);
         // The body's shape changed: what rested on it, and what touches it in the next step's contacts, wakes.
