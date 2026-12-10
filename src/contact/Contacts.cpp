@@ -352,33 +352,19 @@ namespace hf {
         for (std::vector<LinkRun> &r : runs) r.assign(machines.size(), LinkRun{});
         const SoftParams soft = SoftParams::fromHertz(kContactHertz, kContactDamping, h);
 
-        // A row's own terms read nothing a warm start changes, so with workers to share them every contact's are worked
-        // out first, side by side, each in its own slot of prep and of the response arena; then, in the contacts'
-        // order, the gaps no one is closing are dropped, the rest warm started and closed up: exactly as one sweep
-        // through would.
+        // A row's own terms read nothing a warm start changes: with track grips to work through (a solve through the
+        // whole machine each) and workers to share them, every contact's are worked out first, side by side, each in
+        // its own slot of prep and of the response arena; then, in the contacts' order, the gaps no one is closing are
+        // dropped, the rest warm started and closed up. Either way, exactly as one sweep through would.
         const std::size_t L = std::size_t(islands);
-        prepContact.clear();
-        prepDense.clear();
-        std::size_t dense = responseArena.size(), grips = 0;
-        for (std::size_t ci = 0; ci < contacts.size(); ++ci) {
-            const ContactData &c = contacts[ci];
+        const auto candidate = [&](const ContactData &c) {
             // A rigid island's rows are lean ones, made once a step: see RigidRows.cpp.
-            if (c.machine >= 0 || !machineIsland[std::size_t(c.island)]) continue;
-            prepContact.push_back(int(ci));
-            prepDense.push_back(dense);
-            const std::size_t columns = gripColumns(*this, c);
-            dense += columns;
-            grips += columns > 0;
-        }
-        const std::size_t count = prepContact.size();
-        prep.resize(count);
-        responseArena.resize(dense, 0.0);
-
-        const auto terms = [&](std::size_t k) {
-            ContactPrep &p = prep[k];
-            ContactData &c = contacts[std::size_t(prepContact[k])];
+            return c.machine < 0 && machineIsland[std::size_t(c.island)];
+        };
+        const auto terms = [&](std::size_t ci, ContactPrep &p, std::size_t dense) {
+            ContactData &c = contacts[ci];
             const Group &a = groups[std::size_t(c.ga)], &b = groups[std::size_t(c.gb)];
-            p.contact = prepContact[k];
+            p.contact = int(ci);
             p.a = c.ga;
             p.b = c.gb;
 
@@ -424,55 +410,82 @@ namespace hf {
                 p.kr2 = dot(p.t2, p.imAr2 + p.imBr2);
                 p.ks = dot(c.n, p.imAs + p.imBs);
             }
-            std::size_t at = prepDense[k];
-            addMachineSides(*this, p, c, at);
+            addMachineSides(*this, p, c, dense);
         };
-        // A belt's grip solves through its whole machine: a few are worth sharing out, even within one island. Plain
-        // rows only in their hundreds.
-        constexpr std::size_t kBlock = 8;
-        const bool ahead = parallel && (grips >= 4 || count >= 256);
-        if (ahead)
-            parallel((count + kBlock - 1) / kBlock, [&](std::size_t block) {
-                for (std::size_t k = block * kBlock, e = std::min(count, k + kBlock); k < e; ++k) {
-                    ContactData &c = contacts[std::size_t(prepContact[k])];
-                    c.depth = contactDepth(c);
-                    terms(k);
-                }
-            });
-
-        std::size_t rows = 0;
-        for (std::size_t k = 0; k < count; ++k) {
-            ContactPrep &p = prep[k];
-            ContactData &c = contacts[std::size_t(prepContact[k])];
-            Group &a = groups[std::size_t(c.ga)], &b = groups[std::size_t(c.gb)];
-            if (!ahead) c.depth = contactDepth(c);
-            // A gap is speculative: a rigid row that lets the pair close it within the sub-step and no faster, so a
-            // fast body stops on a surface instead of passing through it. One the pair isn't closing fast enough to
-            // reach this sub-step, with room to spare, could only solve to zero: the next sub-step looks again.
+        // A gap is speculative: a rigid row that lets the pair close it within the sub-step and no faster, so a fast
+        // body stops on a surface instead of passing through it. One the pair isn't closing fast enough to reach this
+        // sub-step, with room to spare, could only solve to zero: the next sub-step looks again.
+        const auto unreached = [&](const ContactData &c) {
             const RowKind kind = rowKind(c.in, c.depth);
-            if (kind.gap && c.lnMax <= 0.0) {
-                const Vec3 va = a.v + cross(a.w, c.rA), vb = b.v + cross(b.w, c.rB);
-                if (-dot(vb - va, c.n) * h * kGapReach < -kind.excess) continue;
-            }
-            // Alone, a row's terms are worked out only once it is known to be one.
-            if (!ahead) terms(k);
+            if (!kind.gap || c.lnMax > 0.0) return false;
+            const Group &a = groups[std::size_t(c.ga)], &b = groups[std::size_t(c.gb)];
+            const Vec3 va = a.v + cross(a.w, c.rA), vb = b.v + cross(b.w, c.rB);
+            return -dot(vb - va, c.n) * h * kGapReach < -kind.excess;
+        };
+        const auto warmStart = [&](ContactPrep &p, ContactData &c) {
+            Group &a = groups[std::size_t(c.ga)], &b = groups[std::size_t(c.gb)];
             if (p.writeA) a.pv = a.pw = Vec3{};
             if (p.writeB) b.pv = b.pw = Vec3{};
-            if (!p.writeA && !p.writeB && machineOf(a) < 0 && machineOf(b) < 0) continue;
+            if (!p.writeA && !p.writeB && machineOf(a) < 0 && machineOf(b) < 0) return false;
             // Neither end can move along the normal, so the contact can do nothing, and its rows would divide by zero.
-            if (!(p.kn > 0.0)) continue;
+            if (!(p.kn > 0.0)) return false;
             apply(*this, p, c, c.ln, c.lt1, c.lt2);
             if (p.turns) applyTurn(*this, p, c.lr1, c.lr2, c.ls);
-
+            const RowKind kind = rowKind(c.in, c.depth);
             const RowTargets targets = rowTargets(kind, c.in, c.depth, h, p.kn, soft);
             p.spring = kind.spring;
             p.soft = targets.soft;
             p.vtarget = targets.vtarget;
             p.posBias = targets.posBias;
-            if (rows != k) prep[rows] = p;
-            ++rows;
+            return true;
+        };
+
+        std::size_t grips = 0;
+        if (parallel)
+            for (const ContactData &c : contacts) grips += candidate(c) && gripColumns(*this, c) > 0;
+        if (grips < 4) {
+            for (std::size_t ci = 0; ci < contacts.size(); ++ci) {
+                ContactData &c = contacts[ci];
+                if (!candidate(c)) continue;
+                c.depth = contactDepth(c);
+                if (unreached(c)) continue;
+                ContactPrep p;
+                const std::size_t dense = responseArena.size();
+                responseArena.resize(dense + gripColumns(*this, c), 0.0);
+                terms(ci, p, dense);
+                if (warmStart(p, c)) prep.push_back(p);
+            }
+        } else {
+            prepContact.clear();
+            prepDense.clear();
+            std::size_t dense = responseArena.size();
+            for (std::size_t ci = 0; ci < contacts.size(); ++ci) {
+                if (!candidate(contacts[ci])) continue;
+                prepContact.push_back(int(ci));
+                prepDense.push_back(dense);
+                dense += gripColumns(*this, contacts[ci]);
+            }
+            const std::size_t count = prepContact.size();
+            prep.resize(count);
+            responseArena.resize(dense, 0.0);
+            constexpr std::size_t kBlock = 8;
+            parallel((count + kBlock - 1) / kBlock, [&](std::size_t block) {
+                for (std::size_t k = block * kBlock, e = std::min(count, k + kBlock); k < e; ++k) {
+                    ContactData &c = contacts[std::size_t(prepContact[k])];
+                    c.depth = contactDepth(c);
+                    terms(std::size_t(prepContact[k]), prep[k], prepDense[k]);
+                }
+            });
+            std::size_t rows = 0;
+            for (std::size_t k = 0; k < count; ++k) {
+                ContactPrep &p = prep[k];
+                ContactData &c = contacts[std::size_t(prepContact[k])];
+                if (unreached(c) || !warmStart(p, c)) continue;
+                if (rows != k) prep[rows] = p;
+                ++rows;
+            }
+            prep.resize(rows);
         }
-        prep.resize(rows);
 
         // The contacts came island by island, so the rows did too.
         rowStart.assign(L + 1, 0);
