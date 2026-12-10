@@ -136,9 +136,6 @@ namespace hf {
         std::vector<Factor> factor_;
         mutable std::vector<Force> bias_;
         mutable std::vector<Motion> acc_;
-        mutable std::vector<double> u_;
-        mutable std::vector<std::uint32_t> onPath_;
-        mutable std::uint32_t pathStamp_ = 0;
 
         void parentPose(int link, Vec3 &c, Quat &R) const;
         Vec3 parentAnchor(int link) const;

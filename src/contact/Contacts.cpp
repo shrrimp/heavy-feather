@@ -409,10 +409,11 @@ namespace hf {
         prepareResponses(*this, island);
         const SoftParams soft = SoftParams::fromHertz(kContactHertz, kContactDamping, h);
 
-        // A row's own terms read nothing a warm start changes: with track grips to work through (a solve through the
-        // whole machine each) and workers to share them, every contact's are worked out first, side by side, each in
-        // its own slot of prep and of the response arena; then, in the contacts' order, the gaps no one is closing are
-        // dropped, the rest warm started and closed up. Either way, exactly as one sweep through would.
+        // A row's own terms read nothing a warm start changes: with track grips or links' responses to work through (a
+        // solve through the whole machine each) and workers to share them, every contact's are worked out first, side
+        // by side, each in its own slot of prep and of the response arena; then, in the contacts' order, the gaps no
+        // one is closing are dropped, the rest warm started and closed up. Either way, exactly as one sweep through
+        // would.
         const int first = contactStart[island], last = contactStart[island + 1];
         const auto candidate = [&](const ContactData &c) { return c.machine < 0; };
         // A belt's grip rows go in its guide's machine's arena.
@@ -503,11 +504,15 @@ namespace hf {
             return true;
         };
 
+        const std::size_t fresh = freshResponses.size() / 2;
         std::size_t grips = 0;
         if (shareInside())
             for (int ci = first; ci < last; ++ci)
                 grips += candidate(contacts[std::size_t(ci)]) && gripColumns(*this, contacts[std::size_t(ci)]) > 0;
-        if (grips < 4) {
+        // Responses alone are worth a share of the workers only many at once: a light machine's few cost less than the
+        // wake.
+        if (grips < 4 && fresh < 16) {
+            for (std::size_t k = 0; k < fresh; ++k) workOutFresh(*this, k);
             for (std::size_t ci = std::size_t(first); ci < std::size_t(last); ++ci) {
                 ContactData &c = contacts[ci];
                 if (!candidate(c)) continue;
@@ -518,23 +523,42 @@ namespace hf {
                 if (warmStart(p, c)) prep.push_back(p);
             }
         } else {
+            // A contact with an end on a machine link reads that link's response: its terms wait for the responses,
+            // which are worked out beside the others'.
+            const auto readsResponse = [&](const ContactData &c) {
+                const Group &a = groups[std::size_t(c.ga)], &b = groups[std::size_t(c.gb)];
+                if (machineOf(a) >= 0) return true;
+                const bool grip = c.grip.belt >= 0 && machineOf(a) != b.machine;
+                return machineOf(b) >= 0 && !grip;
+            };
             prepContact.clear();
             prepDense.clear();
+            prepNow.clear();
+            prepLater.clear();
             for (std::size_t ci = std::size_t(first); ci < std::size_t(last); ++ci) {
                 if (!candidate(contacts[ci])) continue;
+                (readsResponse(contacts[ci]) ? prepLater : prepNow).push_back(int(prepContact.size()));
                 prepContact.push_back(int(ci));
                 prepDense.push_back(gripRoom(contacts[ci]));
             }
-            const std::size_t count = prepContact.size();
+            const std::size_t count = prepContact.size(), now = prepNow.size();
             prep.resize(count);
+            const auto prepare = [&](std::size_t k) {
+                ContactData &c = contacts[std::size_t(prepContact[k])];
+                c.depth = contactDepth(c);
+                terms(std::size_t(prepContact[k]), prep[k], prepDense[k]);
+            };
             constexpr std::size_t kBlock = 8;
-            parallel((count + kBlock - 1) / kBlock, [&](std::size_t block) {
-                for (std::size_t k = block * kBlock, e = std::min(count, k + kBlock); k < e; ++k) {
-                    ContactData &c = contacts[std::size_t(prepContact[k])];
-                    c.depth = contactDepth(c);
-                    terms(std::size_t(prepContact[k]), prep[k], prepDense[k]);
+            parallel(fresh + (now + kBlock - 1) / kBlock, [&](std::size_t task) {
+                if (task < fresh) {
+                    workOutFresh(*this, task);
+                    return;
                 }
+                const std::size_t block = task - fresh;
+                for (std::size_t k = block * kBlock, e = std::min(now, k + kBlock); k < e; ++k)
+                    prepare(std::size_t(prepNow[k]));
             });
+            for (int k : prepLater) prepare(std::size_t(k));
             std::size_t swept = 0;
             for (std::size_t k = 0; k < count; ++k) {
                 ContactPrep &p = prep[k];

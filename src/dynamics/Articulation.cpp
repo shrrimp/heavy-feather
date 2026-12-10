@@ -367,21 +367,27 @@ namespace hf {
     }
 
     void Articulation::solveAt(int link, const Force *f, int count, double *out) const {
+        // Links' responses through one machine are worked out side by side (prepareContacts): scratch of each thread's
+        // own, as solveMass's. A link is on the path when it carries this call's stamp.
+        thread_local std::vector<Motion> accs;
+        thread_local std::vector<double> us;
+        thread_local std::vector<std::uint32_t> onPath;
+        thread_local std::uint32_t stamp = 0;
         const std::size_t n = links.size(), nd = std::size_t(ndof_);
-        acc_.resize(3 * n);
-        u_.resize(3 * nd);
-        onPath_.resize(n, 0);
-        if (++pathStamp_ == 0) {
-            std::fill(onPath_.begin(), onPath_.end(), 0u);
-            pathStamp_ = 1;
+        accs.resize(3 * n);
+        us.resize(3 * nd);
+        if (onPath.size() < n) onPath.resize(n, 0);
+        if (++stamp == 0) {
+            std::fill(onPath.begin(), onPath.end(), 0u);
+            stamp = 1;
         }
         Force carried[3] = {};
         for (int i = link; i >= 0; i = links[std::size_t(i)].parent) {
             const Link &L = links[std::size_t(i)];
             const Factor &F = factor_[std::size_t(i)];
-            onPath_[std::size_t(i)] = pathStamp_;
+            onPath[std::size_t(i)] = stamp;
             for (int c = 0; c < count; ++c) {
-                double *u = u_.data() + std::size_t(c) * nd + std::size_t(L.dof0);
+                double *u = us.data() + std::size_t(c) * nd + std::size_t(L.dof0);
                 for (int a = 0; a < L.ndof; ++a) u[a] = dot(L.S[a], f[c]) - dot(L.S[a], carried[c]);
                 for (int a = 0; a < L.ndof; ++a) {
                     double du = 0.0;
@@ -393,11 +399,11 @@ namespace hf {
         for (std::size_t i = 0; i < n; ++i) {
             const Link &L = links[i];
             const Factor &F = factor_[i];
-            const bool path = onPath_[i] == pathStamp_;
+            const bool path = onPath[i] == stamp;
             for (int c = 0; c < count; ++c) {
-                Motion *acc = acc_.data() + std::size_t(c) * n;
+                Motion *acc = accs.data() + std::size_t(c) * n;
                 const Motion ap = L.parent >= 0 ? acc[L.parent] : Motion{};
-                const double *u = u_.data() + std::size_t(c) * nd + std::size_t(L.dof0);
+                const double *u = us.data() + std::size_t(c) * nd + std::size_t(L.dof0);
                 double r[6];
                 for (int a = 0; a < L.ndof; ++a) r[a] = (path ? u[a] : 0.0) - dot(ap, F.U[a]);
                 Motion ai = ap;

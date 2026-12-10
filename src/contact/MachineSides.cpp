@@ -163,9 +163,9 @@ namespace hf {
 
     } // namespace
 
-    // Every link this sub-step's contacts in the island will ask for, worked out machine by machine side by side on the
-    // host's workers: a machine's links share its scratch, so each machine's go in turn. One missed here is worked out
-    // when asked for. fresh holds machine then response, a pair each.
+    // Every link this sub-step's contacts in the island will ask for. With workers to share them, each is only taken
+    // here, a machine and its response in freshResponses, for prepareContacts to work out beside the contacts' terms;
+    // without, each is worked out now. One missed here is worked out when asked for.
     void prepareResponses(World::Impl &I, std::size_t island) {
         const bool share = I.shareInside();
         std::vector<int> &fresh = I.freshResponses;
@@ -187,33 +187,10 @@ namespace hf {
                 fresh.push_back(at);
             }
         }
-        if (!share) return;
-        // Grouped by machine, each group's in the order they were taken.
-        const std::size_t count = fresh.size() / 2;
-        std::vector<int> &order = I.freshOrder;
-        order.resize(count);
-        for (std::size_t k = 0; k < count; ++k) order[k] = int(k);
-        std::sort(order.begin(), order.end(), [&](int a, int b) {
-            const int ma = fresh[2 * std::size_t(a)], mb = fresh[2 * std::size_t(b)];
-            return ma != mb ? ma < mb : a < b;
-        });
-        std::vector<int> &starts = I.freshStarts;
-        starts.clear();
-        const auto machineAt = [&](std::size_t k) { return fresh[2 * std::size_t(order[k])]; };
-        for (std::size_t k = 0; k < count; ++k)
-            if (k == 0 || machineAt(k) != machineAt(k - 1)) starts.push_back(int(k));
-        starts.push_back(int(count));
-        const auto machine = [&](std::size_t m) {
-            MachineData &md = I.machines[std::size_t(machineAt(std::size_t(starts[m])))];
-            for (int k = starts[m]; k < starts[m + 1]; ++k)
-                workOut(md, fresh[2 * std::size_t(order[std::size_t(k)]) + 1]);
-        };
-        const std::size_t machines = starts.size() - 1;
-        if (machines >= 2 && count >= 4) {
-            I.parallel(machines, machine);
-            return;
-        }
-        for (std::size_t m = 0; m < machines; ++m) machine(m);
+    }
+
+    void workOutFresh(World::Impl &I, std::size_t k) {
+        workOut(I.machines[std::size_t(I.freshResponses[2 * k])], I.freshResponses[2 * k + 1]);
     }
 
     std::size_t gripColumns(const World::Impl &I, const ContactData &c) {

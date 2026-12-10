@@ -311,6 +311,7 @@ namespace hf {
     std::size_t gripColumns(const World::Impl &I, const ContactData &c);
     void addMachineSides(World::Impl &I, ContactPrep &p, const ContactData &c, std::size_t &dense);
     void prepareResponses(World::Impl &I, std::size_t island);
+    void workOutFresh(World::Impl &I, std::size_t k); // the k-th response prepareResponses only took
     void machineVelocity(World::Impl &I, const ContactPrep &p, bool pseudo, int rows, double *v);
     void machineImpulse(World::Impl &I, const ContactPrep &p, bool pseudo, int rows, const double *l);
     void flushRuns(World::Impl &I, bool pseudo);
@@ -421,7 +422,7 @@ namespace hf {
         std::vector<GrabPrep> grabBuffer;
         std::vector<int> impactBuffer;
         // prepareResponses and prepareContacts sharing out one island's work.
-        std::vector<int> freshResponses, freshOrder, freshStarts, prepContact;
+        std::vector<int> freshResponses, prepContact, prepNow, prepLater;
         std::vector<std::size_t> prepDense;
         std::vector<WarmStart> warm; // sorted by key
         // Contacts between bodies that are all asleep or static, kept from step to step with their impulses, so the
