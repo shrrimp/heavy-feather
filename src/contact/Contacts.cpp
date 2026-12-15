@@ -239,9 +239,11 @@ namespace hf {
         ropeEndBuffer.resize(ends);
         ropeBlockBuffer.resize(ends);
         ropeSBuffer.resize(couplings);
+        ropePartBuffer.resize(steppedRopes.size() + L);
         grabBuffer.resize(grabsByIsland.order.size());
         impactBuffer.resize(rigidRows.size());
         ends = couplings = 0;
+        std::size_t parts = 0;
         for (std::size_t i = 0; i < L; ++i) {
             IslandRows &rows = islandRows[i];
             rows.prep.bind(prepBuffer, std::size_t(contactStart[i]), std::size_t(contactStart[i + 1]));
@@ -258,6 +260,8 @@ namespace hf {
             const std::size_t n = ropesByIsland.of(i).size();
             rows.ropeS.bind(ropeSBuffer, couplings, couplings + n * n);
             couplings += n * n;
+            rows.ropeParts.bind(ropePartBuffer, parts, parts + n + 1);
+            parts += n + 1;
             rows.rigidRows = 0;
         }
     }

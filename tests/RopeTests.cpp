@@ -298,6 +298,50 @@ TEST_CASE("four slings from a light hook share a 20 t load exactly") {
     CHECK(std::fabs(w.ropeTension(crane) / (20010.0 * kG) - 1.0) < 1e-4);
 }
 
+namespace {
+
+    // How the island's swept ropes were last solved: the islands with any, the sets they were split into, the largest.
+    int ropeIslands = 0, ropeSets = 0, largestSet = 0;
+
+    void countRopeSets(World::Impl &I, int, FaultPhase phase) {
+        if (phase != FaultPhase::Contacts) return;
+        ropeIslands = ropeSets = largestSet = 0;
+        for (const IslandRows &rows : I.islandRows) {
+            if (rows.ropes.empty()) continue;
+            ++ropeIslands;
+            for (std::size_t c = 0; c + 1 < rows.ropeParts.size(); ++c) {
+                ++ropeSets;
+                largestSet = std::max(largestSet, rows.ropeParts[c + 1] - rows.ropeParts[c]);
+            }
+        }
+    }
+
+} // namespace
+
+TEST_CASE("ropes in one island that move nothing in common are solved apart, a rope between them joins them") {
+    host::Host h;
+    const Vec3 half{0.25, 0.25, 0.25};
+    // Side by side, touching: one island. Each hangs plumb on its own rope, which takes all of its weight.
+    const BodyId a = h.addBox(Vec3{0, 2, 0}, Quat{}, half, 30.0);
+    const BodyId b = h.addBox(Vec3{0.5, 2, 0}, Quat{}, half, 50.0);
+    const RopeId ra = rope(h.world, rigid(1.75), {fixedAt(Vec3{0, 4, 0}), on(h.world, a, Vec3{0, 2.25, 0})});
+    const RopeId rb = rope(h.world, rigid(1.75), {fixedAt(Vec3{0.5, 4, 0}), on(h.world, b, Vec3{0.5, 2.25, 0})});
+    testing::phaseHook = countRopeSets;
+    h.step(kDt);
+    testing::phaseHook = nullptr;
+    CHECK_MESSAGE((ropeIslands == 1 && ropeSets == 2 && largestSet == 1),
+                  "one island, its two ropes solved one by one");
+    for (int s = 0; s < 120; ++s) h.step(kDt);
+    CHECK_MESSAGE(std::fabs(h.world.ropeTension(ra) / (30.0 * kG) - 1.0) < 1e-4, "each on its own crate's weight");
+    CHECK(std::fabs(h.world.ropeTension(rb) / (50.0 * kG) - 1.0) < 1e-4);
+    rope(h.world, rigid(0.5), {on(h.world, a, Vec3{0, 2.25, 0}), on(h.world, b, Vec3{0.5, 2.25, 0})});
+    h.step(kDt);
+    testing::phaseHook = countRopeSets;
+    h.step(kDt);
+    testing::phaseHook = nullptr;
+    CHECK_MESSAGE((ropeIslands == 1 && ropeSets == 1 && largestSet == 3), "tied together, the three are one set");
+}
+
 TEST_CASE("a stretchy rope stretches mgL/EA and bounces at its spring's frequency") {
     World w;
     RopeDesc d = rigid(2.0);

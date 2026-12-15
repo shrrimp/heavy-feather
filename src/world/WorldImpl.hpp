@@ -380,7 +380,8 @@ namespace hf {
         Slice<RopePrep> ropes;
         Slice<RopeEnd> ropeEnds;
         Slice<ContactBlock> ropeBlocks;
-        Slice<double> ropeS; // the ropes' couplings, n × n
+        Slice<int> ropeParts; // where each set of ropes coupled through what they move starts, and where the last ends
+        Slice<double> ropeS;  // each set's couplings, m × m, one after another
         Slice<GrabPrep> grabs;
         Slice<int> impacts;  // a rigid island's rows taking an impact
         int rigidRows = 0;   // and how many it sweeps
@@ -419,6 +420,7 @@ namespace hf {
         std::vector<RopeEnd> ropeEndBuffer;
         std::vector<ContactBlock> ropeBlockBuffer;
         std::vector<double> ropeSBuffer;
+        std::vector<int> ropePartBuffer;
         std::vector<GrabPrep> grabBuffer;
         std::vector<int> impactBuffer;
         // prepareResponses and prepareContacts sharing out one island's work.
@@ -563,6 +565,9 @@ namespace hf {
         // An island's exact solve and its rope block, being solved: a thread's own, as islands solve side by side.
         struct SolveScratch {
             std::vector<double> ropeA, ropeB, ropeLo, ropeHi, ropeX, ropeV;
+            std::vector<std::pair<int, int>> ropeShares; // what each rope moves, and which rope
+            std::vector<int> ropeRoot;
+            std::vector<RopePrep> ropeSorted;
             std::vector<RowState> ropeState;
             BoxLcpScratch ropeLcp;
             std::vector<ExactRow> exactRows;
@@ -648,6 +653,7 @@ namespace hf {
         void layRope(RopeSlot &r); // as it lies: its bends and its span
         void measureRopes(std::size_t island); // each sub-step, before the machines' solves: the ropes as they lie
         void prepareRopes(std::size_t island); // the swept ones' rows, after the springs'
+        void sweepRopeSet(IslandRows &rows, int begin, int n, const double *S, bool pseudo);
         void sweepRopes(IslandRows &rows, bool pseudo);
         void recordRopes(MachineData &md);   // the rows its solve held, read back
         void afterRopes(std::size_t island); // each sub-step, its velocities solved: the spools' length

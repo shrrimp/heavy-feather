@@ -16,8 +16,9 @@
 //
 // A rope never joins two machines into one. When every moving point of it is on one machine it is a row of that
 // machine's solve, held exactly with the joints (MachineRows.cpp). Otherwise it is swept with the contacts, as a loose
-// spring is, and the ropes of an island are solved together and exactly, so four slings on a light hook share a heavy
-// load whatever the masses. A stretched rope is pulled back in the position pass; one with a spring is soft instead.
+// spring is, and the ropes of an island that move the same things are solved together and exactly, so four slings on a
+// light hook share a heavy load whatever the masses; a rope moving nothing another one moves is a row of its own. A
+// stretched rope is pulled back in the position pass; one with a spring is soft instead.
 namespace hf {
 
     namespace {
@@ -361,39 +362,94 @@ namespace hf {
             ropePreps.push_back(p);
         }
 
-        // The island's block of couplings, made once a sub-step.
+        // Ropes that move nothing in common are apart: each set coupled through what they move is solved alone, and a
+        // rope on its own is one row. Ordered set by set, a set's couplings made once a sub-step.
         const std::size_t n = ropePreps.size();
-        rows.ropeS.resize(n > 1 ? n * n : 0);
-        if (n < 2) return;
-        for (std::size_t x = 0; x < n; ++x)
-            for (std::size_t y = 0; y < n; ++y)
-                rows.ropeS[x * n + y] = x == y ? ropePreps[x].k : coupling(*this, rows, ropePreps[x], ropePreps[y]);
+        rows.ropeParts.clear();
+        rows.ropeS.clear();
+        if (n == 0) return;
+        rows.ropeParts.push_back(0);
+        if (n == 1) {
+            rows.ropeParts.push_back(1);
+            return;
+        }
+        rows.ropeParts.clear();
+        SolveScratch &sc = scratch();
+        sc.ropeShares.clear();
+        for (std::size_t x = 0; x < n; ++x) {
+            const RopePrep &p = ropePreps[x];
+            for (int e = p.endBegin; e < p.endBegin + p.endCount; ++e)
+                if (ropeEnds[std::size_t(e)].write) sc.ropeShares.push_back({ropeEnds[std::size_t(e)].group, int(x)});
+            for (int k = p.blockBegin; k < p.blockBegin + p.blockCount; ++k)
+                sc.ropeShares.push_back({-1 - ropeBlocks[std::size_t(k)].machine, int(x)});
+        }
+        std::sort(sc.ropeShares.begin(), sc.ropeShares.end());
+        sc.ropeRoot.resize(n);
+        for (std::size_t x = 0; x < n; ++x) sc.ropeRoot[x] = int(x);
+        const auto root = [&](int x) {
+            while (sc.ropeRoot[std::size_t(x)] != x) {
+                sc.ropeRoot[std::size_t(x)] = sc.ropeRoot[std::size_t(sc.ropeRoot[std::size_t(x)])];
+                x = sc.ropeRoot[std::size_t(x)];
+            }
+            return x;
+        };
+        for (std::size_t k = 1; k < sc.ropeShares.size(); ++k) {
+            if (sc.ropeShares[k].first != sc.ropeShares[k - 1].first) continue;
+            const int x = root(sc.ropeShares[k].second), y = root(sc.ropeShares[k - 1].second);
+            sc.ropeRoot[std::size_t(std::max(x, y))] = std::min(x, y);
+        }
+        // Each set where its first rope was, in the order they came.
+        sc.ropeShares.clear();
+        for (std::size_t x = 0; x < n; ++x) sc.ropeShares.push_back({root(int(x)), int(x)});
+        std::sort(sc.ropeShares.begin(), sc.ropeShares.end());
+        sc.ropeSorted.assign(ropePreps.begin(), ropePreps.end());
+        std::size_t cells = 0;
+        for (std::size_t x = 0; x < n; ++x) {
+            ropePreps[x] = sc.ropeSorted[std::size_t(sc.ropeShares[x].second)];
+            if (x == 0 || sc.ropeShares[x].first != sc.ropeShares[x - 1].first) rows.ropeParts.push_back(int(x));
+        }
+        rows.ropeParts.push_back(int(n));
+        for (std::size_t c = 0; c + 1 < rows.ropeParts.size(); ++c) {
+            const std::size_t m = std::size_t(rows.ropeParts[c + 1] - rows.ropeParts[c]);
+            if (m > 1) cells += m * m;
+        }
+        rows.ropeS.resize(cells);
+        double *S = rows.ropeS.data();
+        for (std::size_t c = 0; c + 1 < rows.ropeParts.size(); ++c) {
+            const std::size_t first = std::size_t(rows.ropeParts[c]), m = std::size_t(rows.ropeParts[c + 1]) - first;
+            if (m < 2) continue;
+            for (std::size_t x = 0; x < m; ++x)
+                for (std::size_t y = 0; y < m; ++y)
+                    S[x * m + y] = x == y ? ropePreps[first + x].k
+                                          : coupling(*this, rows, ropePreps[first + x], ropePreps[first + y]);
+            S += m * m;
+        }
     }
 
-    // One sweep of an island's swept ropes, on the velocity or on the position pass's pseudo-velocity. One rope is a
-    // row; several are one block, solved exactly given what everything else in the island is doing.
-    void World::Impl::sweepRopes(IslandRows &rows, bool pseudo) {
-        SolveScratch &sc = scratch();
-        Slice<RopePrep> &ropePreps = rows.ropes;
-        const int begin = 0, n = int(ropePreps.size());
-        if (n == 0) return;
-        // The position pass pulls back a stretched rigid rope; a stretchy one's spring does that itself.
-        const auto rigid = [&](const RopePrep &p) { return !std::isfinite(ropes[std::size_t(p.rope)].desc.stiffness); };
-        if (n == 1) {
-            RopePrep &p = ropePreps[std::size_t(begin)];
-            if (pseudo && !rigid(p)) return;
-            const double v = velocityOf(*this, rows, p, pseudo);
+    namespace {
+
+        // A rope moving nothing another one moves: its row on its own.
+        void sweepRope(World::Impl &I, IslandRows &rows, RopePrep &p, bool pseudo) {
+            if (pseudo && std::isfinite(I.ropes[std::size_t(p.rope)].desc.stiffness)) return;
+            const double v = velocityOf(I, rows, p, pseudo);
             double &l = pseudo ? p.pseudo : p.lambda;
             const double nl = pseudo ? std::max(0.0, l + (p.posTarget - v) / (p.k + p.gamma))
                                      : std::clamp(l + (p.target - v - p.gamma * l) / (p.k + p.gamma), 0.0, p.hi);
             const double dl = nl - l;
             l = nl;
-            applyRope(*this, rows, p, dl, pseudo);
-            return;
+            applyRope(I, rows, p, dl, pseudo);
         }
 
-        // w = (S + Γ) x + (v - S λ - target): free rows meet their target, rows at 0 open, rows at their cap pull it.
-        const double *S = rows.ropeS.data();
+    } // namespace
+
+    // A set of ropes moving the same things, from `begin`, couplings S: one block, solved exactly given what everything
+    // else in the island is doing.
+    // w = (S + Γ) x + (v - S λ - target): free rows meet their target, rows at 0 open, rows at their cap pull it.
+    void World::Impl::sweepRopeSet(IslandRows &rows, int begin, int n, const double *S, bool pseudo) {
+        SolveScratch &sc = scratch();
+        Slice<RopePrep> &ropePreps = rows.ropes;
+        // The position pass pulls back a stretched rigid rope; a stretchy one's spring does that itself.
+        const auto rigid = [&](const RopePrep &p) { return !std::isfinite(ropes[std::size_t(p.rope)].desc.stiffness); };
         const std::size_t m = std::size_t(n);
         sc.ropeA.assign(S, S + m * m);
         sc.ropeB.resize(m);
@@ -413,7 +469,8 @@ namespace hf {
                       (pseudo ? ropePreps[std::size_t(begin) + j].pseudo : ropePreps[std::size_t(begin) + j].lambda);
             sc.ropeA[i * m + i] += p.gamma;
             sc.ropeB[i] = sc.ropeV[i] - Sl - (pseudo ? p.posTarget : p.target);
-            sc.ropeHi[i] = pseudo ? (rigid(p) ? kInf : 0.0) : p.hi;
+            sc.ropeHi[i] = p.hi;
+            if (pseudo) sc.ropeHi[i] = rigid(p) ? kInf : 0.0;
             sc.ropeX[i] = l;
             sc.ropeState[i] = RowState::Free;
             if (l <= 0.0) sc.ropeState[i] = RowState::AtLo;
@@ -427,6 +484,20 @@ namespace hf {
             const double dl = nl - l;
             l = nl;
             applyRope(*this, rows, p, dl, pseudo);
+        }
+    }
+
+    // One sweep of an island's swept ropes, on the velocity or on the position pass's pseudo-velocity, set by set.
+    void World::Impl::sweepRopes(IslandRows &rows, bool pseudo) {
+        const double *S = rows.ropeS.data();
+        for (std::size_t c = 0; c + 1 < rows.ropeParts.size(); ++c) {
+            const int begin = rows.ropeParts[c], n = rows.ropeParts[c + 1] - begin;
+            if (n == 1) {
+                sweepRope(*this, rows, rows.ropes[std::size_t(begin)], pseudo);
+                continue;
+            }
+            sweepRopeSet(rows, begin, n, S, pseudo);
+            S += std::size_t(n) * std::size_t(n);
         }
     }
 
