@@ -39,7 +39,7 @@ namespace hf {
             if (!sheave(route[std::size_t(k)])) {
                 b.in = b.out = b.p;
                 b.touching = true;
-            } else if (first) {
+            } else if (first || b.fresh) {
                 // Laid as new: every sheave taken to touch, as a route made now has them, its neighbours' tangents
                 // found from that.
                 b.in = b.out = b.p;
@@ -83,13 +83,15 @@ namespace hf {
                 const Vec3 out = tangentPoint(nextIn(k), b.p, b.n, rp.radius, side, false);
                 const double raw = arcAngle(in, out, b.p, b.n, side);
                 double theta;
-                if (first && pass == 0) theta = raw < -0.5 * kPi ? raw + 2.0 * kPi : raw;
+                if ((first || b.fresh) && pass == 0) theta = raw < -0.5 * kPi ? raw + 2.0 * kPi : raw;
                 else theta = raw + 2.0 * kPi * std::round((b.theta - raw) / (2.0 * kPi));
                 b.in = in;
                 b.out = out;
                 b.theta = theta;
                 b.touching = theta > 0.0;
             }
+
+        for (RopeBendState &b : bends) b.fresh = false;
 
         double span = 0.0;
         Vec3 u{};

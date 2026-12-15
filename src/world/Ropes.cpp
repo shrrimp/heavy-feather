@@ -575,15 +575,23 @@ namespace hf {
         if (route.size() < 2) return I.reject(false);
         for (const RopePoint &p : route)
             if (!usable(p)) return I.reject(false);
-        // A point that stays keeps what it was: a sheave its tangents and its angle, which a host
-        // adding and dropping the points a rope catches on, step after step, must not reset.
+        // A point that stays keeps what it was: a sheave its tangents and its angle, which a host adding and dropping
+        // the points a rope catches on, step after step, must not reset. The same point slid along its body keeps its
+        // angle too, and a new sheave whose side is given is laid alone.
         const auto same = [](const RopePoint &a, const RopePoint &b) {
             return a.body == b.body && a.position == b.position && a.radius == b.radius &&
                    (a.radius == 0.0 || (a.axis == normalize(b.axis) && (b.side == 0 || a.side == b.side)));
         };
+        const auto slid = [](const RopePoint &a, const RopePoint &b) {
+            return a.body == b.body && a.radius == b.radius &&
+                   (a.radius == 0.0 || (a.axis == normalize(b.axis) && (b.side == 0 || a.side == b.side)));
+        };
+        // m a point may move on the body it is on without waking anything: a host sliding where a rope catches as it
+        // settles would keep its load awake for ever.
+        constexpr double kStir = 1e-3;
         std::vector<RopeBendState> bends(route.size());
         std::vector<RopePoint> points(route.begin(), route.end());
-        bool changed = route.size() != r->route.size(), kept = true;
+        bool changed = route.size() != r->route.size(), kept = true, stirred = changed;
         std::size_t from = 0;
         for (std::size_t k = 0; k < points.size(); ++k) {
             if (sheave(points[k])) points[k].axis = normalize(points[k].axis);
@@ -593,21 +601,29 @@ namespace hf {
                     found = j;
                     break;
                 }
+            if (found == r->route.size() && k >= from && k < r->route.size() && slid(r->route[k], route[k])) {
+                found = k;
+                changed = true;
+                stirred = stirred || length(route[k].position - r->route[k].position) > kStir;
+            }
             if (found < r->route.size()) {
                 bends[k] = r->bends[found];
                 points[k].side = r->route[found].side;
                 changed = changed || found != k;
+                stirred = stirred || found != k;
                 from = found + 1;
             } else {
-                changed = true;
-                kept = kept && !sheave(points[k]);
+                changed = stirred = true;
+                if (sheave(points[k]) && points[k].side == 0) kept = false;
+                bends[k].fresh = sheave(points[k]);
             }
         }
         if (!changed) return true;
-        I.wakeRope(*r);
+        if (stirred) I.wakeRope(*r);
         r->route = std::move(points);
         r->bends = std::move(bends);
         r->placed = r->placed && kept;
+        if (!stirred) return true;
         r->laid = false;
         I.wakeRope(*r);
         return true;

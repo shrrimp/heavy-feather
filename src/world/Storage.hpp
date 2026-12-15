@@ -113,6 +113,7 @@ namespace hf {
         Vec3 pull{};
         double theta = 0.0;
         bool touching = true;
+        bool fresh = false; // a sheave new to its route: laid as a new route's are, the others keeping their angles
     };
 
     struct RopeSlot {

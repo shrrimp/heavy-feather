@@ -224,7 +224,8 @@ namespace hf {
         // Its stiffness, strength and spools from the next step; a new length paid out at once, a broken rope mended.
         bool setRope(RopeId rope, const RopeDesc &desc);
         RopeDesc ropeDesc(RopeId rope) const;
-        // A new route for it, keeping what is paid out and its pull: where it catches on an edge, or comes off.
+        // A new route for it, keeping what is paid out and its pull: where it catches on an edge, or comes off. A point
+        // moved on the body it was on keeps its sheave's turn, and moved less than a millimetre wakes nothing.
         bool setRopeRoute(RopeId rope, std::span<const RopePoint> route);
         // Pays it out, or takes it in, at once: the host's hand, as an editor stretching it.
         bool setRopeLength(RopeId rope, double length);

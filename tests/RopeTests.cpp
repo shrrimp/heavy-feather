@@ -705,6 +705,88 @@ TEST_CASE("a rope re-routed through a new eye keeps what is paid out, and swings
     CHECK_MESSAGE(std::fabs(w.ropeSpan(r) - 3.0) < 1e-4, "its span through the eye is still what is paid out");
 }
 
+namespace {
+
+    // A rope from a fixed point in at the top of a sheave at the origin, clockwise round it, out to an end a kinematic
+    // body carries: from below the sheave up its left side, then over to the right, so the rope winds on round it past
+    // three quarters of a turn.
+    struct Wound {
+        World w{weightless()};
+        BodyId end;
+        RopeId rope;
+        static constexpr double r = 0.1;
+        const Vec3 a{-2, r, 0};
+
+        Wound() {
+            BodyDesc d;
+            d.position = Vec3{-2, -r, 0};
+            d.mass = 1.0;
+            d.inertia = Mat3(0.1);
+            end = w.addBody(d);
+            w.setKinematic(end, true);
+            rope = w.addRope(rigid(10.0), std::vector<RopePoint>{fixedAt(a), sheaveAt(Vec3{}, r, kZ, -1),
+                                                                 on(w, end, Vec3{-2, -r, 0})});
+            carry(Vec3{0, 2.1, 0});
+            carry(Vec3{4.0, 0, 0});
+        }
+
+        void carry(const Vec3 &v) {
+            for (int s = 0; s < 60; ++s) {
+                w.setVelocity(end, v, Vec3{});
+                w.step(kDt);
+            }
+        }
+
+        // Its span by hand, the sheave shifted dz along its axle: 2 m in, the arc from the top clockwise round to where
+        // the tangent from the end leaves, and that tangent.
+        double span(double dz) const {
+            const Vec3 b = w.position(end);
+            const double D = std::hypot(b.x, b.y);
+            const double leave = std::atan2(b.y, b.x) + std::acos(r / D);
+            const double turn = 0.5 * kPi + 2.0 * kPi - leave;
+            return std::sqrt(4.0 + dz * dz) + r * turn + std::sqrt(D * D - r * r + dz * dz);
+        }
+    };
+
+} // namespace
+
+TEST_CASE("a sheave slid along its axle keeps the turn the rope has round it") {
+    Wound k;
+    CHECK_MESSAGE(std::fabs(k.w.ropeSpan(k.rope) - k.span(0.0)) < 1e-9, "wound past three quarters of a turn");
+    const std::vector<RopePoint> slid{fixedAt(k.a), sheaveAt(Vec3{0, 0, 5e-4}, Wound::r, kZ, -1),
+                                      on(k.w, k.end, k.w.position(k.end))};
+    REQUIRE(k.w.setRopeRoute(k.rope, slid));
+    k.carry(Vec3{});
+    CHECK_MESSAGE(std::fabs(k.w.ropeSpan(k.rope) - k.span(5e-4)) < 1e-9,
+                  "slid half a millimetre along its axle, it keeps its whole turn, not a fresh one taken short");
+}
+
+TEST_CASE("a sheave added with its side given is laid alone: the others keep their turns") {
+    Wound k;
+    // Off the rope's way, on the side it would have to bend back round: added, it doesn't touch.
+    const std::vector<RopePoint> more{fixedAt(k.a), sheaveAt(Vec3{}, Wound::r, kZ, -1),
+                                      sheaveAt(Vec3{1, 1.5, 0}, 0.05, kZ, 1), on(k.w, k.end, k.w.position(k.end))};
+    REQUIRE(k.w.setRopeRoute(k.rope, more));
+    k.carry(Vec3{});
+    RopeBend path[4];
+    REQUIRE(k.w.ropePath(k.rope, path) == 4);
+    CHECK_MESSAGE(!path[2].touching, "the new sheave the rope would bend back round is off it");
+    CHECK_MESSAGE(std::fabs(k.w.ropeSpan(k.rope) - k.span(0.0)) < 1e-9, "and the wound one keeps its turn");
+}
+
+TEST_CASE("a point slid less than a millimetre along a sleeping load leaves it asleep") {
+    World w;
+    const BodyId load = ball(w, Vec3{0, -2, 0}, 50.0);
+    const RopeId r = rope(w, rigid(2.0), {fixedAt(Vec3{}), on(w, load, Vec3{0, -2, 0})});
+    run(w, 10.0);
+    REQUIRE(w.asleep(load));
+    const Vec3 at = w.position(load);
+    REQUIRE(w.setRopeRoute(r, std::vector<RopePoint>{fixedAt(Vec3{}), on(w, load, at + Vec3{5e-4, 0, 0})}));
+    CHECK_MESSAGE(w.asleep(load), "half a millimetre along it, it sleeps on");
+    REQUIRE(w.setRopeRoute(r, std::vector<RopePoint>{fixedAt(Vec3{}), on(w, load, at + Vec3{5e-3, 0, 0})}));
+    CHECK_MESSAGE(!w.asleep(load), "five millimetres, it wakes");
+}
+
 TEST_CASE("spools at both ends wind in twice as fast") {
     Winch k;
     RopeDesc d = rigid(3.0);
