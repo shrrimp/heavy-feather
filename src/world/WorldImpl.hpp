@@ -190,6 +190,7 @@ namespace hf {
     // summed over the rope's points on it) and, for a moving group it writes, what an impulse does to them.
     struct RopeEnd {
         int group = 0;
+        int slot = -1; // its solver body, on a rigid island's lean path
         Vec3 lin{}, ang{};
         Vec3 imLin{}, imAng{};
         bool write = false;
@@ -213,6 +214,7 @@ namespace hf {
         double invMass = 0.0;
         int group = 0;
         bool moves = false;
+        bool pulled = false; // by a swept rope
     };
 
     // A contact in a rigid island, lean: built once a step, its lever arms and masses held for the step, only its
@@ -384,6 +386,7 @@ namespace hf {
         Slice<double> ropeS;  // each set's couplings, m × m, one after another
         Slice<GrabPrep> grabs;
         Slice<int> impacts;  // a rigid island's rows taking an impact
+        Slice<int> pulled;   // and its rows on a body one of its ropes pulls
         int rigidRows = 0;   // and how many it sweeps
         double laps[5] = {}; // its phases' time this pass, when the step is timed
     };
@@ -422,7 +425,7 @@ namespace hf {
         std::vector<double> ropeSBuffer;
         std::vector<int> ropePartBuffer;
         std::vector<GrabPrep> grabBuffer;
-        std::vector<int> impactBuffer;
+        std::vector<int> impactBuffer, pulledBuffer;
         // prepareResponses and prepareContacts sharing out one island's work.
         std::vector<int> freshResponses, prepContact, prepNow, prepLater;
         std::vector<std::size_t> prepDense;

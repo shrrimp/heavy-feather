@@ -105,12 +105,24 @@ namespace hf {
 
     namespace {
 
+        // A rope end on a group or, on a rigid island's lean path, on its solver body.
+        template <typename Moving>
+        double endRate(const RopeEnd &end, const Moving &b, bool pseudo) {
+            return pseudo ? dot(end.lin, b.pv) + dot(end.ang, b.pw) : dot(end.lin, b.v) + dot(end.ang, b.w);
+        }
+
+        template <typename Moving>
+        void endPull(const RopeEnd &end, Moving &b, double dl, bool pseudo) {
+            (pseudo ? b.pv : b.v) += dl * end.imLin;
+            (pseudo ? b.pw : b.w) += dl * end.imAng;
+        }
+
         double velocityOf(const World::Impl &I, const IslandRows &rows, const RopePrep &p, bool pseudo) {
             double v = 0.0;
             for (int e = p.endBegin; e < p.endBegin + p.endCount; ++e) {
                 const RopeEnd &end = rows.ropeEnds[std::size_t(e)];
-                const Group &g = I.groups[std::size_t(end.group)];
-                v += pseudo ? dot(end.lin, g.pv) + dot(end.ang, g.pw) : dot(end.lin, g.v) + dot(end.ang, g.w);
+                if (end.slot >= 0) v += endRate(end, I.solverBodies[std::size_t(end.slot)], pseudo);
+                else v += endRate(end, I.groups[std::size_t(end.group)], pseudo);
             }
             for (int k = p.blockBegin; k < p.blockBegin + p.blockCount; ++k) {
                 const ContactBlock &blk = rows.ropeBlocks[std::size_t(k)];
@@ -126,9 +138,8 @@ namespace hf {
             for (int e = p.endBegin; e < p.endBegin + p.endCount; ++e) {
                 const RopeEnd &end = rows.ropeEnds[std::size_t(e)];
                 if (!end.write) continue;
-                Group &g = I.groups[std::size_t(end.group)];
-                (pseudo ? g.pv : g.v) += dl * end.imLin;
-                (pseudo ? g.pw : g.w) += dl * end.imAng;
+                if (end.slot >= 0) endPull(end, I.solverBodies[std::size_t(end.slot)], dl, pseudo);
+                else endPull(end, I.groups[std::size_t(end.group)], dl, pseudo);
             }
             for (int k = p.blockBegin; k < p.blockBegin + p.blockCount; ++k) {
                 const ContactBlock &blk = rows.ropeBlocks[std::size_t(k)];
@@ -187,7 +198,7 @@ namespace hf {
 
     // Once a step: which ropes are stepped, each one's points on their groups, and how it is solved. A rope with
     // nothing moving on it waits, keeping its tension; one inside one machine is that machine's; the rest are swept,
-    // and make their islands machine islands.
+    // with a machine island's rows or a heap's lean ones (beginContacts).
     void World::Impl::beginRopes() {
         steppedRopes.clear();
         brokenRopes.clear();
@@ -226,7 +237,6 @@ namespace hf {
             r.length0 = r.length;
             r.peak = 0.0;
             if (r.machine >= 0) machines[std::size_t(r.machine)].ropes.push_back(int(ri));
-            else machineIsland[std::size_t(island)] = 1;
 
             // The spools: a rate within their stock, the motor's cap while they turn, the brake's while they don't.
             // Paid out to the end, the rope is tied to the drum.
@@ -293,6 +303,7 @@ namespace hf {
         ropePreps.clear();
         ropeEnds.clear();
         ropeBlocks.clear();
+        const bool lean = !machineIsland[island];
         for (int at : ropesByIsland.of(island)) {
             const int ri = steppedRopes[std::size_t(at)];
             RopeSlot &r = ropes[std::size_t(ri)];
@@ -327,6 +338,7 @@ namespace hf {
                     ropeEnds.push_back({});
                     end = &ropeEnds.back();
                     end->group = b.group;
+                    end->slot = lean ? slotOfGroup[std::size_t(b.group)] : -1;
                     end->write = moves(g);
                 }
                 end->lin -= b.dir;
@@ -337,9 +349,16 @@ namespace hf {
             for (int e = p.endBegin; e < p.endBegin + p.endCount; ++e) {
                 RopeEnd &end = ropeEnds[std::size_t(e)];
                 if (!end.write) continue;
-                const Group &g = groups[std::size_t(end.group)];
-                end.imLin = g.invMass * end.lin;
-                end.imAng = g.invInertiaWorld() * end.ang;
+                // On the lean path, the masses its contacts were built with.
+                if (end.slot >= 0) {
+                    const SolverBody &sb = solverBodies[std::size_t(end.slot)];
+                    end.imLin = sb.invMass * end.lin;
+                    end.imAng = sb.invI * end.ang;
+                } else {
+                    const Group &g = groups[std::size_t(end.group)];
+                    end.imLin = g.invMass * end.lin;
+                    end.imAng = g.invInertiaWorld() * end.ang;
+                }
                 p.k += dot(end.lin, end.imLin) + dot(end.ang, end.imAng);
             }
             for (int b = p.blockBegin; b < p.blockBegin + p.blockCount; ++b) {

@@ -342,6 +342,32 @@ TEST_CASE("ropes in one island that move nothing in common are solved apart, a r
     CHECK_MESSAGE((ropeIslands == 1 && ropeSets == 1 && largestSet == 3), "tied together, the three are one set");
 }
 
+TEST_CASE("a plank on a stack hung by its far end leaves the heap on its lean rows, the rope taking its share") {
+    WorldSettings awake;
+    awake.sleeping = false;
+    host::Host h(awake);
+    // Four crates stacked on the floor; a plank tilted 30 degrees about z rests its near bottom edge across the top
+    // one's middle, its far end's centre hung plumb on 2 m of rope. Over sixteen contacts: a heap.
+    const double theta = kPi / 6.0, m = 40.0;
+    for (int k = 0; k < 4; ++k) h.addBox(Vec3{0, 0.25 + 0.5 * k, 0}, Quat{}, Vec3{0.25, 0.25, 0.25}, 50.0);
+    const Vec3 c{std::cos(theta) - 0.1 * std::sin(theta), 2.0 + std::sin(theta) + 0.1 * std::cos(theta), 0};
+    const Quat q{std::cos(0.5 * theta), Vec3{0, 0, std::sin(0.5 * theta)}};
+    const BodyId plank = h.addBox(c, q, Vec3{1.0, 0.1, 0.25}, m);
+    const Vec3 tip = c + q * Vec3{1, 0, 0};
+    const RopeId r = rope(h.world, rigid(2.0), {fixedAt(tip + Vec3{0, 2, 0}), on(h.world, plank, tip)});
+    h.step(kDt);
+    const WorldStats st = h.world.stats();
+    CHECK_MESSAGE((st.sweptRopes == 1 && st.machineRows == 0 && st.rigidRows >= 16),
+                  "its rope is swept on the heap's lean rows, the island no machine island");
+    // Kept awake: asleep, it keeps the tension of the moment it fell asleep.
+    for (int s = 0; s < 240; ++s) h.step(kDt);
+    // Moments about the edge on the stack, every force upright: T (2 cos - 0.1 sin) = m g (cos - 0.1 sin).
+    const double share = (std::cos(theta) - 0.1 * std::sin(theta)) / (2.0 * std::cos(theta) - 0.1 * std::sin(theta));
+    CHECK_MESSAGE(std::fabs(h.world.ropeTension(r) / (share * m * kG) - 1.0) < 1e-3,
+                  "the rope holds the share of the plank's weight the stack doesn't");
+    CHECK_MESSAGE(length(h.world.position(plank) - c) < 5e-3, "and the plank stays where it was hung");
+}
+
 TEST_CASE("a stretchy rope stretches mgL/EA and bounces at its spring's frequency") {
     World w;
     RopeDesc d = rigid(2.0);

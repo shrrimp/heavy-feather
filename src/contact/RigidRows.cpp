@@ -106,10 +106,11 @@ namespace hf {
         }
 
         // The proximal loop: the anchor the soft rows bleed toward is re-taken each outer pass, so the bleed cancels
-        // at the fixed point.
+        // at the fixed point. The island's ropes, if given, are swept with the rows, before them as a machine island
+        // sweeps its own.
         template <typename Rows>
-        void solve(World::Impl &I, const Rows &rows, int count, int iterations) {
-            if (count == 0 || iterations <= 0) return;
+        void solve(World::Impl &I, const Rows &rows, int count, int iterations, IslandRows *roped = nullptr) {
+            if ((count == 0 && !roped) || iterations <= 0) return;
             const int outer = std::min(kProximalOuter, iterations);
             const int inner = std::max(1, iterations / outer);
             for (int o = 0; o < outer; ++o) {
@@ -117,11 +118,13 @@ namespace hf {
                     RigidRow &r = rows(k);
                     if (!r.spring) r.refLn = r.ln;
                 }
-                for (int i = 0; i < inner; ++i)
+                for (int i = 0; i < inner; ++i) {
+                    if (roped) I.sweepRopes(*roped, false);
                     for (int k = 0; k < count; ++k) {
                         RigidRow &r = rows(k);
                         if (r.active) sweep(I.solverBodies, I.rigidTurns, r, false);
                     }
+                }
             }
         }
 
@@ -262,6 +265,16 @@ namespace hf {
             ++rigidStart[std::size_t(c.island) + 1];
         }
         for (std::size_t i = 1; i < rigidStart.size(); ++i) rigidStart[i] += rigidStart[i - 1];
+        // A rigid island's swept ropes pull its solver bodies, one with no contact too.
+        for (int ri : steppedRopes) {
+            const RopeSlot &r = ropes[std::size_t(ri)];
+            if (r.machine != -1 || machineIsland[std::size_t(r.island)]) continue;
+            for (const RopeBendState &b : r.bends) {
+                const Group &g = groups[std::size_t(b.group)];
+                if (moves(g)) solverBodies[std::size_t(slot(b.group))].pulled = true;
+                else if (g.kinematic) slot(b.group);
+            }
+        }
         rigidBodiesByIsland.build(std::size_t(islands), solverBodies.size(), [&](std::size_t k) {
             const SolverBody &b = solverBodies[k];
             return b.moves ? groups[std::size_t(b.group)].island : -1;
@@ -288,6 +301,7 @@ namespace hf {
     void World::Impl::prepareRigidRows(std::size_t island) {
         IslandRows &out = islandRows[island];
         out.impacts.clear();
+        out.pulled.clear();
         out.rigidRows = 0;
         for (int k : rigidBodiesByIsland.of(island)) {
             SolverBody &b = solverBodies[std::size_t(k)];
@@ -313,6 +327,7 @@ namespace hf {
             rows += r.turn >= 0 ? 6 : 3;
             if (approach > kRestitutionMinSpeed) c.impact = 2;
             if (c.impact > 0) out.impacts.push_back(k);
+            if (solverBodies[std::size_t(r.a)].pulled || solverBodies[std::size_t(r.b)].pulled) out.pulled.push_back(k);
             const RowTargets targets = rowTargets(kind, c.in, c.depth, h, r.kn, soft);
             r.spring = kind.spring;
             r.massCoeff = targets.soft.massCoeff;
@@ -337,14 +352,21 @@ namespace hf {
             return;
         }
         const int begin = rigidStart[i], count = rigidStart[i + 1] - begin;
+        IslandRows *roped = islandRows[i].ropes.empty() ? nullptr : &islandRows[i];
         solve(
             *this, [&](int k) -> RigidRow & { return rigidRows[std::size_t(begin + k)]; }, count,
-            std::max(1, settings.rigidIterations));
+            std::max(1, settings.rigidIterations), roped);
         // An impact's rows, on a machine island's budget of their own.
         const Slice<int> &impacts = islandRows[i].impacts;
         solve(
             *this, [&](int k) -> RigidRow & { return rigidRows[std::size_t(impacts[std::size_t(k)])]; },
             int(impacts.size()), std::max(1, settings.contactIterations));
+        // So are the ropes, with the rows of what they pull: a rope's tension settles with the contacts sharing it.
+        if (!roped) return;
+        const Slice<int> &pulled = islandRows[i].pulled;
+        solve(
+            *this, [&](int k) -> RigidRow & { return rigidRows[std::size_t(pulled[std::size_t(k)])]; },
+            int(pulled.size()), std::max(1, settings.contactIterations), roped);
     }
 
     void World::Impl::relaxRigidIsland(int island) {
@@ -377,7 +399,9 @@ namespace hf {
             if (iterations > 0) exactPositions(island);
             return;
         }
-        for (int it = 0; it < iterations; ++it)
+        IslandRows &rows = islandRows[i];
+        for (int it = 0; it < iterations; ++it) {
+            if (!rows.ropes.empty()) sweepRopes(rows, true);
             for (int k = rigidStart[i]; k < rigidStart[i + 1]; ++k) {
                 RigidRow &r = rigidRows[std::size_t(k)];
                 if (!r.active || r.posBias == 0.0) continue;
@@ -395,6 +419,7 @@ namespace hf {
                     b.pw += b.invI * cross(r.r2, P);
                 }
             }
+        }
     }
 
     // Same rows as the sweep, solved in one go so a heavy body's weight reaches the ground this sub-step instead of
@@ -455,10 +480,15 @@ namespace hf {
             if (impact) iterations = std::max(iterations, settings.contactIterations);
             outer = std::min(kProximalOuter, std::max(1, iterations));
         }
+        // The island's ropes, given what the contacts do, then the contacts exactly, given the ropes.
+        IslandRows &rows = islandRows[i];
+        const bool roped = !relax && !rows.ropes.empty();
+        if (roped) sweepRopes(rows, false);
         solveExact(island, false);
         for (int o = 1; o < outer; ++o) {
             for (std::size_t k = 0; k < sc.exactRows.size(); ++k)
                 if (sc.exactRows[k].proximal) sc.exactRows[k].anchor = sc.exactX[k];
+            if (roped) sweepRopes(rows, false);
             solveExact(island, false);
         }
 
@@ -500,6 +530,7 @@ namespace hf {
             sc.exactRows.push_back(n);
             sc.exactX.push_back(0.0);
         }
+        if (!islandRows[i].ropes.empty()) sweepRopes(islandRows[i], true);
         solveExact(island, true);
 
         std::size_t e = 0;

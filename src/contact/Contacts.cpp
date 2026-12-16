@@ -19,6 +19,7 @@ namespace hf {
         // A machine island's relaxing and position sweeps, per sub-step.
         constexpr int kRelaxIterations = 2;
         constexpr int kPositionIterations = 16;
+        constexpr int kLeanRopeContacts = 16;
 
         // The machine that solves a mechanism contact with its joints: the one both ends are on, or one end with the
         // other static. Any other contact is swept.
@@ -186,6 +187,14 @@ namespace hf {
             ++contactStart[std::size_t(c.island) + 1];
         }
         for (std::size_t i = 1; i <= L; ++i) contactStart[i] += contactStart[i - 1];
+        // A swept rope leaves a heap on its lean rows. A few contacts cost little as a machine island's, whose sweeps
+        // settle a rope pulling a body against what it touches closer than one sweep a sub-step does.
+        for (int ri : steppedRopes) {
+            const RopeSlot &r = ropes[std::size_t(ri)];
+            const std::size_t island = std::size_t(r.island);
+            if (r.machine == -1 && contactStart[island + 1] - contactStart[island] < kLeanRopeContacts)
+                machineIsland[island] = 1;
+        }
         // Side by side only with three islands or more that have work, a machine or a heap of rows: each share of the
         // workers costs a wake, which a light step would spend more on than it saves.
         int busy = 0;
@@ -242,6 +251,7 @@ namespace hf {
         ropePartBuffer.resize(steppedRopes.size() + L);
         grabBuffer.resize(grabsByIsland.order.size());
         impactBuffer.resize(rigidRows.size());
+        pulledBuffer.resize(rigidRows.size());
         ends = couplings = 0;
         std::size_t parts = 0;
         for (std::size_t i = 0; i < L; ++i) {
@@ -252,6 +262,7 @@ namespace hf {
             rows.ropes.bind(ropeBuffer, std::size_t(ropesByIsland.start[i]), std::size_t(ropesByIsland.start[i + 1]));
             rows.grabs.bind(grabBuffer, std::size_t(grabsByIsland.start[i]), std::size_t(grabsByIsland.start[i + 1]));
             rows.impacts.bind(impactBuffer, std::size_t(rigidStart[i]), std::size_t(rigidStart[i + 1]));
+            rows.pulled.bind(pulledBuffer, std::size_t(rigidStart[i]), std::size_t(rigidStart[i + 1]));
             std::size_t mine = 0;
             for (int k : ropesByIsland.of(i)) mine += ropes[std::size_t(steppedRopes[std::size_t(k)])].bends.size();
             rows.ropeEnds.bind(ropeEndBuffer, ends, ends + mine);

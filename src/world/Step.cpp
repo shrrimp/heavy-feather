@@ -134,8 +134,8 @@ namespace hf {
                     g.w *= k;
                 }
                 updateTurned(island);
+                measureRopes(island);
                 if (machinesPass) {
-                    measureRopes(island);
                     measureBelts(island);
                     eachMachineOf(island, [&](MachineData &md) { solveInternal(md); });
                 }
@@ -148,11 +148,15 @@ namespace hf {
                     prepareGrabs(island);
                 } else {
                     prepareRigidRows(island);
+                    prepareRopes(island);
                 }
                 solveContacts(island);
                 return;
             case 2:
-                if (!machinesPass) return;
+                if (!machinesPass) {
+                    afterRopes(island);
+                    return;
+                }
                 recordGrips(island);
                 eachMachineOf(island, [&](MachineData &md) { afterContacts(md); });
                 afterRopes(island);
