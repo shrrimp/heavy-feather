@@ -831,6 +831,48 @@ TEST_CASE("a point slid less than a millimetre along a sleeping load leaves it a
     CHECK_MESSAGE(!w.asleep(load), "five millimetres, it wakes");
 }
 
+TEST_CASE("a sliding sheave lies where the rope crosses its axle, the straights either side unfolded flat") {
+    World w;
+    // In from (-2, r) at the top of the sheave, clockwise a quarter turn, out at (r, 0) toward (r, -2): 2 m each side
+    // in the plane square to the axle, the ends at -1 and 3 along it. Unfolded, the shortest way crosses the axle at 1.
+    constexpr double r = 0.1;
+    RopePoint sheave = sheaveAt(Vec3{}, r, kZ, -1);
+    sheave.slideMin = -5.0;
+    sheave.slideMax = 5.0;
+    const std::vector<RopePoint> route{fixedAt(Vec3{-2, r, -1}), sheave, fixedAt(Vec3{r, -2, 3})};
+    CHECK_MESSAGE(std::fabs(w.routeSpan(route) - (2.0 * std::sqrt(8.0) + r * kPi / 2.0)) < 1e-12, "it slides to 1");
+    std::vector<RopePoint> stopped = route;
+    stopped[1].slideMax = 0.5;
+    const double held = std::sqrt(4.0 + 2.25) + std::sqrt(4.0 + 6.25) + r * kPi / 2.0;
+    CHECK_MESSAGE(std::fabs(w.routeSpan(stopped) - held) < 1e-12, "and no further than it may");
+}
+
+TEST_CASE("a rope over a sliding sheave pulls its body square to the axle, never along it") {
+    // Weightless, and kept from turning: the sheave's body flung away from two fixed points either side of it, at -1
+    // and 3 along the axle, and stopped by a taut rope between them. Sliding, the two straights' pulls along the axle
+    // cancel; fixed at 0, the longer one wins.
+    const auto alongAxle = [](double slide) {
+        World w(weightless());
+        const BodyId body = ball(w, Vec3{}, 10.0);
+        w.setFixedRotation(body, true);
+        RopePoint sheave = on(w, body, Vec3{});
+        sheave.radius = 0.1;
+        sheave.axis = kZ;
+        sheave.side = -1;
+        sheave.slideMin = -slide;
+        sheave.slideMax = slide;
+        const std::vector<RopePoint> route{fixedAt(Vec3{-2, 0.1, -1}), sheave, fixedAt(Vec3{0.1, -2, 3})};
+        w.addRope(rigid(w.routeSpan(route)), route);
+        w.setVelocity(body, Vec3{1, 1, 0}, Vec3{});
+        w.step(kDt);
+        const Vec3 v = w.velocity(body);
+        REQUIRE_MESSAGE(v.x + v.y < 1.0, "the rope stops it");
+        return v.z;
+    };
+    CHECK_MESSAGE(std::fabs(alongAxle(5.0)) < 1e-9, "sliding, it is pulled square to its axle");
+    CHECK_MESSAGE(std::fabs(alongAxle(0.0)) > 1e-3, "fixed, along it too");
+}
+
 TEST_CASE("spools at both ends wind in twice as fast") {
     Winch k;
     RopeDesc d = rigid(3.0);

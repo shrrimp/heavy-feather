@@ -22,6 +22,18 @@ namespace hf {
             return c + r * (cosPhi * e + (arriving ? side : -side) * sinPhi * f);
         }
 
+        // A sliding sheave to where the cord from a to c crosses its axle, the straights either side unfolded flat: by
+        // the envelope theorem the span's gradient there is what it is for a sheave that stays.
+        void slide(const RopePoint &rp, RopeBendState &b, const Vec3 &a, const Vec3 &c) {
+            const Vec3 base = b.p - b.slid * b.n;
+            const double sa = dot(a - base, b.n), sc = dot(c - base, b.n);
+            const double da = length(a - base - sa * b.n), dc = length(c - base - sc * b.n);
+            const double s = da + dc > 0.0 ? (sa * dc + sc * da) / (da + dc) : 0.5 * (sa + sc);
+            b.slid = std::clamp(s, rp.slideMin, rp.slideMax);
+            b.p = base + b.slid * b.n;
+            b.pull = b.p;
+        }
+
         // How far round from where the cord arrives to where it leaves, the way it goes, in (-π, π].
         double arcAngle(const Vec3 &in, const Vec3 &out, const Vec3 &c, const Vec3 &n, double side) {
             const Vec3 a = in - c, b = out - c;
@@ -35,6 +47,7 @@ namespace hf {
         for (int k = 0; k < count; ++k) {
             RopeBendState &b = bends[std::size_t(k)];
             b.dir = Vec3{};
+            b.slid = 0.0;
             b.pull = b.p;
             if (!sheave(route[std::size_t(k)])) {
                 b.in = b.out = b.p;
@@ -71,6 +84,7 @@ namespace hf {
                 if (!sheave(rp)) continue;
                 RopeBendState &b = bends[std::size_t(k)];
                 const double side = double(rp.side);
+                if (rp.slideMax > rp.slideMin) slide(rp, b, prevOut(k), nextIn(k));
                 // A drum at an end: the cord leaves it, or arrives at it, along one tangent.
                 if (!closed && (k == 0 || k == count - 1)) {
                     b.in = b.out = k == 0 ? tangentPoint(nextIn(k), b.p, b.n, rp.radius, side, false)

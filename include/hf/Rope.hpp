@@ -18,6 +18,10 @@ namespace hf {
         // Which way round the axle the rope goes: +1 anticlockwise about it, -1 clockwise. 0: the way the route bends
         // there when the rope is added.
         int side = 0;
+        // A sheave that slides along its axle, as a rope lying over an edge does: kept where the rope crosses the axle,
+        // the straights either side unfolded flat, from slideMin to slideMax along the axle from position, m. Equal:
+        // it stays where it is put.
+        double slideMin = 0.0, slideMax = 0.0;
     };
 
     enum class RopeSpool : std::uint8_t { None, Start, End, Both };

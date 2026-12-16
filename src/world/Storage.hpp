@@ -114,6 +114,7 @@ namespace hf {
         double theta = 0.0;
         bool touching = true;
         bool fresh = false; // a sheave new to its route: laid as a new route's are, the others keeping their angles
+        double slid = 0.0;  // m a sliding sheave's centre is along its axle from where it is put
     };
 
     struct RopeSlot {

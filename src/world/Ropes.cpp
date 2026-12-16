@@ -38,7 +38,8 @@ namespace hf {
 
         bool usable(const RopePoint &p) {
             return finite(p.position) && finite(p.axis) && nonNegative(p.radius) &&
-                   (p.radius == 0.0 || length(p.axis) > 1e-9) && p.side >= -1 && p.side <= 1;
+                   (p.radius == 0.0 || length(p.axis) > 1e-9) && p.side >= -1 && p.side <= 1 &&
+                   std::isfinite(p.slideMin) && std::isfinite(p.slideMax) && p.slideMin <= p.slideMax;
         }
 
         int spools(const RopeDesc &d) {
@@ -650,7 +651,8 @@ namespace hf {
         // the points a rope catches on, step after step, must not reset. The same point slid along its body keeps its
         // angle too, and a new sheave whose side is given is laid alone.
         const auto same = [](const RopePoint &a, const RopePoint &b) {
-            return a.body == b.body && a.position == b.position && a.radius == b.radius &&
+            return a.body == b.body && a.position == b.position && a.radius == b.radius && a.slideMin == b.slideMin &&
+                   a.slideMax == b.slideMax &&
                    (a.radius == 0.0 || (a.axis == normalize(b.axis) && (b.side == 0 || a.side == b.side)));
         };
         const auto slid = [](const RopePoint &a, const RopePoint &b) {
