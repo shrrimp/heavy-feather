@@ -22,6 +22,9 @@ namespace hf {
         // the straights either side unfolded flat, from slideMin to slideMax along the axle from position, m. Equal:
         // it stays where it is put.
         double slideMin = 0.0, slideMax = 0.0;
+        // A sheave in a block, its cheeks either side: the rope never comes off it. Bent back the other way, it bears
+        // on the rim where the rope runs shortest past it, as through an eye there.
+        bool guarded = false;
     };
 
     enum class RopeSpool : std::uint8_t { None, Start, End, Both };

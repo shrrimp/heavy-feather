@@ -671,11 +671,11 @@ namespace hf {
         // angle too, and a new sheave whose side is given is laid alone.
         const auto same = [](const RopePoint &a, const RopePoint &b) {
             return a.body == b.body && a.position == b.position && a.radius == b.radius && a.slideMin == b.slideMin &&
-                   a.slideMax == b.slideMax &&
+                   a.slideMax == b.slideMax && a.guarded == b.guarded &&
                    (a.radius == 0.0 || (a.axis == normalize(b.axis) && (b.side == 0 || a.side == b.side)));
         };
         const auto slid = [](const RopePoint &a, const RopePoint &b) {
-            return a.body == b.body && a.radius == b.radius &&
+            return a.body == b.body && a.radius == b.radius && a.guarded == b.guarded &&
                    (a.radius == 0.0 || (a.axis == normalize(b.axis) && (b.side == 0 || a.side == b.side)));
         };
         // m a point may move on the body it is on without waking anything: a host sliding where a rope catches as it

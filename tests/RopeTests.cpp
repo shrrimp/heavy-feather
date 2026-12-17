@@ -844,6 +844,82 @@ TEST_CASE("a sheave added with its side given is laid alone: the others keep the
     CHECK_MESSAGE(std::fabs(k.w.ropeSpan(k.rope) - k.span(0.0)) < 1e-9, "and the wound one keeps its turn");
 }
 
+TEST_CASE("a guarded sheave bent back bears its rope on its rim where the straight way passes nearest") {
+    World w;
+    constexpr double r = 0.1;
+    // Clockwise over the top of the sheave, its ends 0.4 m above the top: bent back off it. Unguarded the rope runs
+    // straight between its ends, 2 m; guarded it bears on the top of the rim, two straights of sqrt(1 + 0.4²).
+    std::vector<RopePoint> loose{fixedAt(Vec3{-1, 0.5, 0}), sheaveAt(Vec3{}, r, kZ, -1), fixedAt(Vec3{1, 0.5, 0})};
+    std::vector<RopePoint> kept = loose;
+    kept[1].guarded = true;
+    RopeBend path[3];
+    const double straight = w.routeSpan(loose, path);
+    CHECK_MESSAGE((std::fabs(straight - 2.0) < 1e-12 && !path[1].touching), "unguarded, the rope comes off it");
+    const double bent = w.routeSpan(kept, path);
+    CHECK_MESSAGE(std::fabs(bent - 2.0 * std::sqrt(1.16)) < 1e-12, "guarded, it runs round the top of the rim");
+    CHECK_MESSAGE(
+        (path[1].touching && length(path[1].in - Vec3{0, r, 0}) < 1e-12 && length(path[1].out - Vec3{0, r, 0}) < 1e-12),
+        "through that one point, as an eye there");
+
+    // Lopsided, against a sweep of the whole rim: no point of it makes the way shorter.
+    kept[0] = fixedAt(Vec3{-2, 0.5, 0});
+    kept[2] = fixedAt(Vec3{1, 0.25, 0});
+    const double span = w.routeSpan(kept, path);
+    double least = 1e9;
+    for (int i = 0; i < 200000; ++i) {
+        const double phi = 2.0 * kPi * i / 200000.0;
+        const Vec3 at{r * std::cos(phi), r * std::sin(phi), 0};
+        least = std::min(least, length(kept[0].position - at) + length(kept[2].position - at));
+    }
+    CHECK_MESSAGE(std::fabs(span - least) < 1e-8, "the rim point it bears on is the one that makes the way shortest");
+
+    // Its ends brought down through the top's height, the rope goes from the guard back onto the sheave without a jump:
+    // a tenth of a micrometre either side, both 2 m to a part in a billion.
+    kept[0] = fixedAt(Vec3{-1, r + 1e-7, 0});
+    kept[2] = fixedAt(Vec3{1, r + 1e-7, 0});
+    const double above = w.routeSpan(kept, path);
+    kept[0] = fixedAt(Vec3{-1, r - 1e-7, 0});
+    kept[2] = fixedAt(Vec3{1, r - 1e-7, 0});
+    const double below = w.routeSpan(kept, path);
+    CHECK_MESSAGE((std::fabs(above - 2.0) < 1e-9 && std::fabs(below - 2.0) < 1e-9 && path[1].touching),
+                  "on either side of straight, the same length");
+}
+
+TEST_CASE("a block thrown up through its rope's line is caught by its guarded sheave, and never comes off") {
+    // Weightless: a 20 kg block hung in a bight between two points a metre either side, its sheave under the rope,
+    // flung up at 2 m/s. Past the line the rope bends back over the sheave. Guarded, it bears on the bottom of the rim
+    // and the block stops where the rope's length runs out: L = 2 sqrt(1 + (y - r)²), so y = r + sqrt(L²/4 - 1).
+    constexpr double r = 0.1;
+    const auto thrown = [&](bool guarded, double &top, bool &touching) {
+        World w(weightless());
+        const BodyId block = box(w, Vec3{0, -0.5, 0}, 20.0, Vec3{0.15, 0.15, 0.15});
+        RopePoint sheave = sheaveAt(Vec3{}, r, kZ, 1);
+        sheave.body = block;
+        sheave.guarded = guarded;
+        const std::vector<RopePoint> route{fixedAt(Vec3{-1, 0, 0}), sheave, fixedAt(Vec3{1, 0, 0})};
+        const double length = w.routeSpan(route);
+        const RopeId rp = rope(w, rigid(length), route);
+        REQUIRE(w.setVelocity(block, Vec3{0, 2, 0}, Vec3{}));
+        top = -1e9;
+        for (int i = 0; i < int(std::lround(2.0 / kDt)); ++i) {
+            w.step(kDt);
+            top = std::max(top, w.position(block).y);
+        }
+        RopeBend path[3];
+        REQUIRE(w.ropePath(rp, path) == 3);
+        touching = path[1].touching;
+        return length;
+    };
+    double top = 0.0, flown = 0.0;
+    bool on = false, off = true;
+    const double length = thrown(true, top, on);
+    thrown(false, flown, off);
+    const double reach = r + std::sqrt(length * length / 4.0 - 1.0);
+    CHECK_MESSAGE((top < reach + 1e-3 && top > 0.0 && on),
+                  "guarded, the rope catches it past the line, and is on its sheave");
+    CHECK_MESSAGE((flown > 3.0 && !off), "unguarded, the rope lets it fly on, off its sheave");
+}
+
 TEST_CASE("a point slid less than a millimetre along a sleeping load leaves it asleep") {
     World w;
     const BodyId load = ball(w, Vec3{0, -2, 0}, 50.0);

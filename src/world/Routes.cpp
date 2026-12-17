@@ -34,6 +34,26 @@ namespace hf {
             b.pull = b.p;
         }
 
+        // The rim point where the cord from a to c runs shortest past a sheave bent back off it: there the two
+        // straights' pulls add up square to the rim, through the axle, which it still pulls as a sheave does. From the
+        // rim nearest the straight way, a few turns of that settle it.
+        void guard(const RopePoint &rp, RopeBendState &b, const Vec3 &a, const Vec3 &c) {
+            const auto flat = [&](const Vec3 &v) { return v - dot(v, b.n) * b.n; };
+            const Vec3 ac = c - a;
+            const double t = dot(ac, ac) > 0.0 ? std::clamp(dot(b.p - a, ac) / dot(ac, ac), 0.0, 1.0) : 0.0;
+            Vec3 toward = flat(a + t * ac - b.p);
+            Vec3 at = b.p;
+            for (int i = 0; i < 8; ++i) {
+                if (length(toward) > 0.0) at = b.p + (rp.radius / length(toward)) * toward;
+                const Vec3 ua = a - at, uc = c - at;
+                if (!(length(ua) > 0.0 && length(uc) > 0.0)) break;
+                toward = flat(ua / length(ua) + uc / length(uc));
+            }
+            b.in = b.out = at;
+            b.theta = 0.0;
+            b.touching = true;
+        }
+
         // How far round from where the cord arrives to where it leaves, the way it goes, in (-π, π].
         double arcAngle(const Vec3 &in, const Vec3 &out, const Vec3 &c, const Vec3 &n, double side) {
             const Vec3 a = in - c, b = out - c;
@@ -103,6 +123,7 @@ namespace hf {
                 b.out = out;
                 b.theta = theta;
                 b.touching = theta > 0.0;
+                if (!b.touching && rp.guarded) guard(rp, b, prevOut(k), nextIn(k));
             }
 
         for (RopeBendState &b : bends) b.fresh = false;
